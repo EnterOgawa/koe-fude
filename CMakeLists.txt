@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(KoeFude VERSION 1.1.2 LANGUAGES C CXX RC)
+project(KoeFude VERSION 1.2.0 LANGUAGES C CXX RC)
 
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "KoeFude requires Windows, MSVC, and an x64 toolchain.")
@@ -130,6 +130,8 @@ add_library(koefude_core STATIC
     src/core/audio_data.cpp
     src/core/audio_identity.cpp
     src/platform/temporary_store.cpp
+    src/inference/clear_voice.cpp
+    src/inference/overlap_review.cpp
     src/core/api_model_catalog.cpp
     src/platform/api_catalog_http.cpp
     src/platform/api_catalog_store.cpp
@@ -225,7 +227,7 @@ target_include_directories(koefude_core PUBLIC src PRIVATE "${CMAKE_CURRENT_BINA
 target_include_directories(koefude_core SYSTEM PRIVATE third_party/eigen third_party/onnxruntime-headers third_party/whisper.cpp/examples)
 target_include_directories(koefude_core SYSTEM PRIVATE "${KOEFUDE_NEMOTRON_ROOT}/include")
 # GPU archiveにimport libraryがないため、同じ固定API版のCPU import libraryを使う。
-target_link_libraries(koefude_core PRIVATE "${KOEFUDE_SHERPA_CPU_DIR}/lib/onnxruntime.lib" koefude_ctc_fbank)
+target_link_libraries(koefude_core PRIVATE "${KOEFUDE_SHERPA_CPU_DIR}/lib/onnxruntime.lib" koefude_ctc_fbank koefude_ctc_fft)
 target_link_libraries(koefude_core PUBLIC mfplat mfreadwrite mfuuid ole32 propsys whisper koefude_sherpa bcrypt shell32 advapi32 runtimeobject winhttp uxtheme wintrust crypt32 version)
 target_compile_definitions(koefude_core PUBLIC KOEFUDE_HAS_VULKAN=$<BOOL:${KOEFUDE_VULKAN}>
     KOEFUDE_HAS_CUDA=$<BOOL:${KOEFUDE_CUDA}>)

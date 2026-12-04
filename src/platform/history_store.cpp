@@ -5,7 +5,7 @@
  *
  * @file history_store.cpp
  * @brief 履歴をユーザー専用local folderで読み、検証済み一時fileから置換します
- * @version 1.1.2
+ * @version 1.2.0
  * @date 2026/09/10
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -36,6 +36,7 @@
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1451の設定v3を追加し旧Spectralの自動人数選好を読込時に移行
  * 1.1.1 Shunji Ogawa 2026/11/25 ADR1455で旧設定の話者方式を保存値のまま復元
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -1324,10 +1325,11 @@ class FileTranscriptionSettingsStorage final : public ITranscriptionSettingsStor
 			validateFileHandle( file.get()) ;
 			LARGE_INTEGER size{} ; // 固定byte長だけを受理
 			// 不正長をallocation前に拒否します
-			if( !GetFileSizeEx( file.get(), &size) || (size.QuadPart != 48 && size.QuadPart != 49)) {
+			if( !GetFileSizeEx( file.get(), &size) ||
+			   (size.QuadPart != 48 && size.QuadPart != 49 && size.QuadPart != 50)) {
 				throw HistoryError( HistoryErrorKind::CORRUPT) ;
 			}
-			std::vector<std::uint8_t> bytes( static_cast<std::size_t>( size.QuadPart)) ; // v1〜v3固定長
+			std::vector<std::uint8_t> bytes( static_cast<std::size_t>( size.QuadPart)) ; // v1〜v4固定長
 			DWORD					  count = 0 ; // 実読取長
 			// 小さい固定fileも部分読取を採用しません
 			if( !ReadFile( file.get(), bytes.data(), static_cast<DWORD>( bytes.size()), &count, nullptr) ||
@@ -1428,7 +1430,7 @@ std::vector<std::uint8_t> encodeTranscriptionSettings( const TranscriptionPrefer
 									'E',
 									'T',
 									'0',
-									'3',
+									static_cast<std::uint8_t>( value.clearVoice ? '3' : '4'),
 									static_cast<std::uint8_t>( value.model),
 									static_cast<std::uint8_t>( value.profile),
 									static_cast<std::uint8_t>( value.backend),
@@ -1437,16 +1439,20 @@ std::vector<std::uint8_t> encodeTranscriptionSettings( const TranscriptionPrefer
 									static_cast<std::uint8_t>( value.diarization),
 									static_cast<std::uint8_t>( value.expectedSpeakers),
 									static_cast<std::uint8_t>( value.method),
-									static_cast<std::uint8_t>( value.checkUpdates)} ; // schema3固定17byte
-	const auto				  sha = digest( bytes) ; // accidental corruption検出
+									static_cast<std::uint8_t>( value.checkUpdates)} ; // v3共通の17byte
+	// オフを明示した場合だけ、旧版の設定と区別する値を追記する
+	if( !value.clearVoice) {
+		bytes.push_back( 0) ;
+	}
+	const auto sha = digest( bytes) ; // 固定bodyの破損検出
 	bytes.insert( bytes.end(), sha.begin(), sha.end()) ;
 	return bytes ;
 }
 //------------------------------------------------------------------------------
 /**
- * @brief 固定v1〜v3 schemaの設定を検証し、保存済みの話者方式を復元します
+ * @brief 固定v1〜v4 schemaの設定を検証し、保存済みの話者方式を復元します
  * @param[in] bytes 検証する設定fileの全byte。呼出し中のみ借用
- * @return 保存された選好。v1で省略された更新確認はON
+ * @return 保存された選好。未記録の更新確認とクリアボイスはON
  * @throws HistoryError 未知版/破損/不正値
  * @see koefude::decodeTranscriptionSettings
  */
@@ -1455,26 +1461,29 @@ TranscriptionPreferences decodeTranscriptionSettings( std::span<const std::uint8
 {
 	constexpr std::array<std::uint8_t, 7> MAGIC{'K', 'F', 'T', 'S', 'E', 'T', '0'} ; // 共通prefix
 	// 固定長/未知版/boolean以外を一部採用しません
-	if( (bytes.size() != 48 && bytes.size() != 49) || bytes[11] > 1 || bytes[12] > 1 || bytes[13] > 1) {
+	if( (bytes.size() != 48 && bytes.size() != 49 && bytes.size() != 50) || bytes[11] > 1 || bytes[12] > 1 ||
+	   bytes[13] > 1) {
 		throw HistoryError( HistoryErrorKind::CORRUPT) ;
 	}
 	// 形式が未知の場合は破損と別に原fileを保護します
 	if( !std::equal( MAGIC.begin(), MAGIC.end(), bytes.begin()) ||
-	   (bytes[7] != '1' && bytes[7] != '2' && bytes[7] != '3')) {
+	   (bytes[7] != '1' && bytes[7] != '2' && bytes[7] != '3' && bytes[7] != '4')) {
 		throw HistoryError( HistoryErrorKind::VERSION) ;
 	}
-	const bool hasUpdateChoice = bytes[7] != '1' ; // v1には更新確認の選好がない
-	// 各版の固定長と更新確認booleanだけを受理します
-	if( (!hasUpdateChoice && bytes.size() != 48) || (hasUpdateChoice && (bytes.size() != 49 || bytes[16] > 1))) {
+	const bool		  hasUpdateChoice = bytes[7] != '1' ; // v1には更新確認の選好がない
+	const bool		  hasClearVoice = bytes[7] == '4' ; // v4から明示設定を保持
+	const std::size_t requiredSize = hasClearVoice ? 50 : (hasUpdateChoice ? 49 : 48) ; // checksumを含むbyte数
+	// 版に応じた固定長と各選好の値を検証してから復元する
+	if( bytes.size() != requiredSize || (hasUpdateChoice && bytes[16] > 1) || (hasClearVoice && bytes[17] > 1)) {
 		throw HistoryError( HistoryErrorKind::CORRUPT) ;
 	}
-	const auto body = bytes.size() - 32 ; // v1=16、v2/v3=17byte
+	const auto body = bytes.size() - 32 ; // v1=16、v2/v3=17、v4=18byte
 	const auto sha = digest( bytes.first( body)) ; // 固定bodyだけ
 	// 破損byteを既定値へ黙って戻しません
 	if( !std::equal( sha.begin(), sha.end(), bytes.begin() + static_cast<std::ptrdiff_t>( body))) {
 		throw HistoryError( HistoryErrorKind::CORRUPT) ;
 	}
-	const bool					   previousSpeakerChoices = bytes[7] != '3' ; // v1/v2にはNemotron 3がない
+	const bool previousSpeakerChoices = bytes[7] == '1' || bytes[7] == '2' ; // v1/v2にはNemotron 3がない
 	const TranscriptionPreferences value{static_cast<AsrModel>( bytes[8]),
 										 static_cast<AsrProfile>( bytes[9]),
 										 static_cast<Backend>( bytes[10]),
@@ -1483,7 +1492,8 @@ TranscriptionPreferences decodeTranscriptionSettings( std::span<const std::uint8
 										 bytes[13] != 0,
 										 bytes[14],
 										 static_cast<SpeakerMethod>( bytes[15]),
-										 !hasUpdateChoice || bytes[16] != 0} ; // v1の追加選好はON既定
+										 !hasUpdateChoice || bytes[16] != 0,
+										 !hasClearVoice || bytes[17] != 0} ; // 旧版にない追加選好はON既定
 	// 版ごとの話者方式と実在profileの組合せを照合します
 	if( !validTranscriptionPreferences( value) || (previousSpeakerChoices && value.method == SpeakerMethod::NEMOTRON_3)) {
 		throw HistoryError( HistoryErrorKind::CORRUPT) ;

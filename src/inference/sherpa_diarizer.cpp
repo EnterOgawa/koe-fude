@@ -5,7 +5,7 @@
  *
  * @file sherpa_diarizer.cpp
  * @brief CPUで話者区間とfile内clusterを推定します
- * @version 1.1.2
+ * @version 1.2.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -24,6 +24,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1451のNemotron 3への話者処理経路を追加
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1459の既定変更に合わせてSpectral分岐の説明を更新
  * </pre>
  * @note 固定版のprogress callback戻り値では推論を中断できません
  */
@@ -104,7 +105,7 @@ std::vector<SpeakerTurn> SherpaDiarizer::diarize( const AudioData &audio, const 
 	if( options.speakerMethod == SpeakerMethod::NEMOTRON_3) {
 		return nemotronDiarize( audio, options, stop, progress) ;
 	}
-	// 既定のSpectralではclustering前の音響特徴を直接利用する
+	// Spectralではclustering前の音響特徴を直接利用する
 	if( options.speakerMethod == SpeakerMethod::SPECTRAL) {
 		return spectralDiarize( audio, options, stop, progress) ;
 	}

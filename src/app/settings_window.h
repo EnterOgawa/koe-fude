@@ -6,7 +6,7 @@
  *
  * @file settings_window.h
  * @brief 既存推論設定の未適用値とAPI設定childを一つのtab画面へ配置します
- * @version 1.1.2
+ * @version 1.2.0
  * @date 2026/11/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -31,6 +31,8 @@
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1451のNemotron 3を選択肢に加え自動人数と旧方式の指定を区別
  * 1.1.1 Shunji Ogawa 2026/11/25 ADR1455の既定Spectralを話者分離方式の先頭に表示
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1459の従来方式を話者方式の先頭へ移動
  * </pre>
  */
 
@@ -241,7 +243,7 @@ class SettingsWindow final {
 
 		for( const int id : {IDC_ASR_MODEL, IDC_ASR_PROFILE, IDC_BACKEND, IDC_DIARIZE,
 
-							IDC_SETTINGS_METHOD, IDC_SPEECH_FILTER}) {
+							IDC_SETTINGS_METHOD, IDC_SPEECH_FILTER, IDC_CLEAR_VOICE}) {
 
 			EnableWindow( item( id), !locked && !localBusy_) ;
 		}
@@ -573,6 +575,7 @@ class SettingsWindow final {
 								std::pair{IDC_DIARIZE, IDS_DIARIZE},
 
 								std::pair{IDC_SPEECH_FILTER, IDS_SETTINGS_VAD},
+								std::pair{IDC_CLEAR_VOICE, IDS_SETTINGS_CLEAR_VOICE},
 
 								std::pair{IDC_SETTINGS_APPLY, IDS_SETTINGS_APPLY},
 
@@ -619,8 +622,8 @@ class SettingsWindow final {
 		}
 
 		// 現行既定を先頭に出し、表示順と永続IDを分離します
-		for( const auto &[method, label] : {std::pair{SpeakerMethod::SPECTRAL, IDS_SPECTRAL_METHOD},
-										   std::pair{SpeakerMethod::LEGACY_THRESHOLD, IDS_LEGACY_METHOD},
+		for( const auto &[method, label] : {std::pair{SpeakerMethod::LEGACY_THRESHOLD, IDS_LEGACY_METHOD},
+										   std::pair{SpeakerMethod::SPECTRAL, IDS_SPECTRAL_METHOD},
 										   std::pair{SpeakerMethod::NEMOTRON_3, IDS_NEMOTRON_3_METHOD}}) {
 			choice( IDC_SETTINGS_METHOD, resource( label), static_cast<LPARAM>( method), draft_.speakerMethod == method) ;
 		}
@@ -659,6 +662,7 @@ class SettingsWindow final {
 		CheckDlgButton( window_, IDC_SPEECH_FILTER,
 
 					   draft_.speechFilter ? BST_CHECKED : BST_UNCHECKED) ;
+		CheckDlgButton( window_, IDC_CLEAR_VOICE, draft_.clearVoice ? BST_CHECKED : BST_UNCHECKED) ;
 
 		profiles() ;
 	}
@@ -675,6 +679,7 @@ class SettingsWindow final {
 		draft_.expectedSpeakers = static_cast<int>( selected( IDC_COUNT)) ;
 		draft_.diarization = IsDlgButtonChecked( window_, IDC_DIARIZE) == BST_CHECKED ;
 		draft_.speechFilter = IsDlgButtonChecked( window_, IDC_SPEECH_FILTER) == BST_CHECKED ;
+		draft_.clearVoice = IsDlgButtonChecked( window_, IDC_CLEAR_VOICE) == BST_CHECKED ;
 		const auto method = static_cast<SpeakerMethod>( selected( IDC_SETTINGS_METHOD)) ; // 表示順でなく永続ID
 		// 未選択や設定画面生成失敗を別方式の明示選択へ変えません
 		if( isSupportedSpeakerMethod( method)) {
@@ -695,8 +700,9 @@ class SettingsWindow final {
 		return draft_.asrModel != applied_.asrModel || draft_.asrProfile != applied_.asrProfile ||
 			   draft_.backend != applied_.backend || draft_.autoLanguage != applied_.autoLanguage ||
 			   draft_.expectedSpeakers != applied_.expectedSpeakers || draft_.diarization != applied_.diarization ||
-			   draft_.speechFilter != applied_.speechFilter || draft_.speakerMethod != applied_.speakerMethod ||
-			   language_ != appliedLanguage_ || updateCheck_ != appliedUpdateCheck_ ;
+			   draft_.speechFilter != applied_.speechFilter || draft_.clearVoice != applied_.clearVoice ||
+			   draft_.speakerMethod != applied_.speakerMethod || language_ != appliedLanguage_ ||
+			   updateCheck_ != appliedUpdateCheck_ ;
 	}
 
 	//------------------------------------------------------------------------------
@@ -714,6 +720,7 @@ class SettingsWindow final {
 		readDraft() ;
 		// Nemotron 3は常に自動推定します。旧方式の人数選択は保持します
 		EnableWindow( item( IDC_COUNT), !locked_ && !localBusy_ && draft_.speakerMethod != SpeakerMethod::NEMOTRON_3) ;
+		EnableWindow( item( IDC_CLEAR_VOICE), !locked_ && !localBusy_ && draft_.asrModel != AsrModel::OPEN_AI_AUDIO) ;
 		EnableWindow( item( IDC_SETTINGS_APPLY), !locked_ && !localBusy_ && !api_.busy() &&
 												   (localDirty() || (apiVisited_ && api_.settingsDirty()))) ;
 	}
@@ -793,6 +800,7 @@ class SettingsWindow final {
 								std::pair{IDC_LANGUAGE, 1},
 
 								std::pair{IDC_SPEECH_FILTER, 1},
+								std::pair{IDC_CLEAR_VOICE, 1},
 
 								std::pair{IDC_DIARIZE, 2},
 
@@ -998,6 +1006,7 @@ class SettingsWindow final {
 		place( IDC_DIARIZE, 24, 50, width - 56, 28) ;
 
 		place( IDC_SPEECH_FILTER, 24, 230, width - 56, 28) ;
+		place( IDC_CLEAR_VOICE, 24, 262, width - 56, 28) ;
 
 		place( IDC_AUDIO_INFO, 24, 320, width - 56, 170) ;
 
@@ -1173,7 +1182,7 @@ class SettingsWindow final {
 				if( self->localBusy_ &&
 				   (id == IDC_ASR_MODEL || id == IDC_ASR_PROFILE || id == IDC_BACKEND || id == IDC_LANGUAGE ||
 					id == IDC_COUNT || id == IDC_SETTINGS_METHOD || id == IDC_DIARIZE || id == IDC_SPEECH_FILTER ||
-					id == IDC_SETTINGS_UI || id == IDC_SETTINGS_UPDATE)) {
+					id == IDC_CLEAR_VOICE || id == IDC_SETTINGS_UI || id == IDC_SETTINGS_UPDATE)) {
 					return TRUE ;
 				}
 

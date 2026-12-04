@@ -50,3 +50,7 @@ FP32 graphにはKoeFudeがsherpa用metadata 338byteを追加し、weightは変�
 第三者のアクセス条件やgated modelの同意を回避しません。
 
 ソースビルドで使う固定依存12件のrevision・取得元・size・SHA-256は`dependencies.lock.json`を参照してください。
+
+## 同時発話分離モデル
+
+Alibaba Speech LabのMossFormer2_SS_16Kをmhavoが固定4秒入力にONNX変換した成果物を、インストーラーとZIPに未改変で同梱しています。Apache-2.0の全文を添付します。 [原モデル](https://huggingface.co/alibabasglab/MossFormer2_SS_16K) [固定ONNX変換](https://huggingface.co/mhavo/mossformer2-ss-16k-onnx/tree/3be7f95237b5121caf41dec4c62b0af341a640af) [Apache License 2.0](licenses/3d-speaker/LICENSE)

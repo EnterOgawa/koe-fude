@@ -5,7 +5,7 @@
  *
  * @file engines.h
  * @brief ASRと話者分離を差し替えるinterfaceを定義します
- * @version 1.1.2
+ * @version 1.2.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -29,6 +29,9 @@
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1451のNemotron 3を既定の話者分離方式として追加
  * 1.1.1 Shunji Ogawa 2026/11/25 ADR1455の話者分離の既定をSpectralに戻す
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1459の従来方式と人数指定を既定化
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463のファイル別の同時発話試用モデル領域を保持
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -61,13 +64,15 @@ enum class Backend {
 enum class SpeakerMethod {
 	/// NME-SCによる人数と近傍数の推定
 	SPECTRAL = 0,
-	/// 従来の距離しきい値。明示的な比較用
+	/// 従来の距離しきい値と人数指定
 	LEGACY_THRESHOLD = 1,
 	/// Nemotron 3のCPU話者分離。人数は自動推定
 	NEMOTRON_3 = 2
 } ;
 
-inline constexpr SpeakerMethod K_DEFAULT_SPEAKER_METHOD = SpeakerMethod::SPECTRAL ; // 保存設定がない場合の話者方式
+inline constexpr SpeakerMethod K_DEFAULT_SPEAKER_METHOD =
+	SpeakerMethod::LEGACY_THRESHOLD ; // 保存設定がない場合の話者方式
+inline constexpr int		 K_DEFAULT_SPEAKER_COUNT = 2 ; // 保存設定がない場合の話者数
 
 //------------------------------------------------------------------------------
 /**
@@ -76,7 +81,7 @@ inline constexpr SpeakerMethod K_DEFAULT_SPEAKER_METHOD = SpeakerMethod::SPECTRA
  * @return 定義済みの話者分離方式ならtrue、未定義ならfalse
  */
 //------------------------------------------------------------------------------
-[[nodiscard]] constexpr bool   isSupportedSpeakerMethod( const SpeakerMethod method) noexcept
+[[nodiscard]] constexpr bool isSupportedSpeakerMethod( const SpeakerMethod method) noexcept
 {
 	return method == SpeakerMethod::SPECTRAL || method == SpeakerMethod::LEGACY_THRESHOLD ||
 		   method == SpeakerMethod::NEMOTRON_3 ;
@@ -131,13 +136,17 @@ struct EngineOptions {
 	/// CPU推論thread数、許可範囲1～16
 	int					   threads = 4 ;
 	/// 0は自動推定、1～20は利用者が指定した人数
-	int					   expectedSpeakers = 0 ;
-	/// 選択した話者分離方式。既定はSpectral
+	int					   expectedSpeakers = K_DEFAULT_SPEAKER_COUNT ;
+	/// 選択した話者分離方式。既定は従来方式
 	SpeakerMethod		   speakerMethod = K_DEFAULT_SPEAKER_METHOD ;
 	/// 製品は現行graph選択を維持する
 	SpectralGraphSelection spectralGraphSelection = SpectralGraphSelection::COUPLED ;
 	/// 人数自動推定のclustering threshold、0より大きく2以下
 	float				   speakerThreshold = 0.5F ;
+	/// ローカル音声の前処理を要求する
+	bool				   clearVoice = false ;
+	/// 同時発話の試用資産を置いた固定ローカル領域。空は通常処理
+	std::filesystem::path  overlapModelRoot ;
 } ;
 
 /** @brief 全録音PCM内の実ASRへ渡した半開sample範囲です */

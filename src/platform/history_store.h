@@ -5,7 +5,7 @@
  *
  * @file history_store.h
  * @brief ユーザー専用folderへ履歴を検証付きで保存するstorageを宣言します
- * @version 1.1.2
+ * @version 1.2.0
  * @date 2026/09/10
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -23,6 +23,7 @@
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1451の設定v3と旧話者設定の復元契約を記載
  * 1.1.1 Shunji Ogawa 2026/11/25 ADR1455で既存の話者方式を保存値のまま復元
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -69,9 +70,9 @@ namespace koefude {
 [[nodiscard]] std::vector<std::uint8_t> encodeTranscriptionSettings( const TranscriptionPreferences &value) ;
 //------------------------------------------------------------------------------
 /**
- * @brief 固定v1〜v3 schemaの設定を検証し、保存済みの話者方式を復元します
+ * @brief 固定v1〜v4 schemaの設定を検証し、保存済みの話者方式を復元します
  * @param[in] bytes 検証する設定fileの全byte。呼出し中のみ借用
- * @return 保存された選好。v1で省略された更新確認はON
+ * @return 保存された選好。未記録の更新確認とクリアボイスはON
  * @throws HistoryError 未知版/破損/不正値
  */
 //------------------------------------------------------------------------------

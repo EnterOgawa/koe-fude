@@ -1,7 +1,7 @@
 # 配布file・モデルとライセンスの対応
 
 KoeFude 1.0.0 / 2026/11/10 / Shunji Ogawa。原条件確認: 2026/09/27、既存固定runtimeの条件を継承。
-自作部分だけがMIT。モデルweightはZIPに含みません。
+自作部分だけがMIT。同時発話分離モデルを添付したZIPでは、そのモデルにApache-2.0が適用されます。
 配布バイナリの各fileのsize/hashとcomponentはPACKAGE.json、個別条件は下記の原文を参照してください。
 
 | Component | 条件 | 原文 |
@@ -51,3 +51,7 @@ ParakeetはNVIDIA NeMo team、FP32 ONNX変換はOpenVoiceOS、INT8/token配布�
 FP32 graphへsherpa用metadata 338byteを追加し、weightは未変更です。
 配布バイナリにはEigenの未改変対応sourceをsource/eigen-5.0.1.tar.gzに添付します。ソースビルド用の同一sourceはdependencies.lock.jsonの固定URL・size・SHA-256を用いてscripts/setup.pyが取得します。
 DLLを開発SDKとして単独再配布せず、原EULAと著作権を維持してください。
+
+## 同時発話分離モデル
+
+Alibaba Speech LabのMossFormer2_SS_16Kをmhavoが固定4秒入力にONNX変換した成果物を、インストーラーとZIPに未改変で同梱しています。Apache-2.0の全文を添付します。 [原モデル](https://huggingface.co/alibabasglab/MossFormer2_SS_16K) [固定ONNX変換](https://huggingface.co/mhavo/mossformer2-ss-16k-onnx/tree/3be7f95237b5121caf41dec4c62b0af341a640af) [Apache License 2.0](licenses/3d-speaker/LICENSE)

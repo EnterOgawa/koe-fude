@@ -5,7 +5,7 @@
  *
  * @file transcription_settings.cpp
  * @brief 明示選好の検証と有限設定workerを実装します
- * @version 1.1.2
+ * @version 1.2.0
  * @date 2026/11/10
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -22,6 +22,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1451のNemotron 3の選好を設定検証に追加
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -41,8 +42,10 @@ namespace koefude {
 //------------------------------------------------------------------------------
 TranscriptionPreferences transcriptionPreferences( const EngineOptions &options)
 {
-	return {options.asrModel,	  options.asrProfile,  options.backend,			 options.autoLanguage,
-			options.speechFilter, options.diarization, options.expectedSpeakers, options.speakerMethod} ;
+	return {options.asrModel,		  options.asrProfile,	 options.backend,
+			options.autoLanguage,	  options.speechFilter,	 options.diarization,
+			options.expectedSpeakers, options.speakerMethod, true,
+			options.clearVoice} ;
 }
 //------------------------------------------------------------------------------
 /**
@@ -60,6 +63,7 @@ EngineOptions transcriptionOptions( const TranscriptionPreferences &value)
 	options.backend = value.backend ;
 	options.autoLanguage = value.autoLanguage ;
 	options.speechFilter = value.speechFilter ;
+	options.clearVoice = value.clearVoice ;
 	options.diarization = value.diarization ;
 	options.expectedSpeakers = value.expectedSpeakers ;
 	options.speakerMethod = value.method ;

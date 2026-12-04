@@ -6,7 +6,7 @@
  *
  * @file resource.h
  * @brief UI表示resourceとcontrol IDを定義します
- * @version 1.1.2
+ * @version 1.2.0
  *
  * @date 2026/09/09
  * @author Shunji Ogawa
@@ -70,6 +70,9 @@
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1452の文章改善を選べない理由の文字列IDを追加
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1454の元音声が見つからない場合の文字列IDを追加
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463の同時発話の試験ダイアログの識別子を追加
+ * 1.2.0 Shunji Ogawa 2026/12/04 ADR1467の再文字起こしのモデル確認待ちを追加
  * </pre>
  */
 
@@ -1319,3 +1322,28 @@
 #define IDS_API_OPEN_CHECK_SAVE 3612 // 保存確認が必要な文章改善メニュー
 #define IDS_API_OPEN_CHECK_SETTINGS 3613 // API設定の確認が必要な文章改善メニュー
 #define IDS_INPUT_FILE_MISSING 3614 // 元音声が見つからない場合の案内
+#define IDC_CLEAR_VOICE 3615 // ローカル音声の前処理を選択
+#define IDS_SETTINGS_CLEAR_VOICE 3616 // クリアボイスの設定ラベル
+#define IDS_SHORT_CLEAR_VOICE 3617 // クリアボイス処理中の短い表示
+#define IDD_TRANSCRIPTION_OPTIONS 3618 // 文字起こし前のファイル別入力
+#define IDC_TRANSCRIPTION_INPUT_NAME 3619 // 確認対象のファイル名
+#define IDC_TRANSCRIPTION_SPEAKERS 3620 // ファイル別の話者数
+#define IDC_TRANSCRIPTION_SPEAKER_LABEL 3621 // 話者数のラベル
+#define IDS_TRANSCRIPTION_OPTIONS 3622 // 文字起こし前の確認タイトル
+#define IDS_TRANSCRIPTION_TIME 3623 // 任意時刻の入力形式
+#define IDS_TRANSCRIPTION_SPEAKERS 3624 // ファイル別話者数ラベル
+#define IDS_TRANSCRIPTION_START 3625 // 明示開始ボタン
+#define IDS_TRANSCRIPTION_TIME_INVALID 3626 // 未設定を許す時刻形式エラー
+#define IDC_OVERLAP_REVIEW_CHECK 3627 // 開始前の試用選択
+#define IDS_OVERLAP_REVIEW_CHECK 3628 // 開始前の試用選択の文言
+#define IDC_OVERLAP_REVIEW 3629 // 音声行から試用結果を開く
+#define IDD_OVERLAP_REVIEW 3630 // 音声の照合結果を読むdialog
+#define IDC_OVERLAP_REVIEW_TEXT 3631 // 選択コピー可能な比較本文
+#define IDS_OVERLAP_REVIEW_MENU 3632 // 音声行の試用結果メニュー
+#define IDS_OVERLAP_REVIEW_GUIDE 3633 // 通常表示の確認先
+#define IDS_OVERLAP_REVIEW_EMPTY 3634 // 条件を満たした窓なし
+#define IDS_OVERLAP_REVIEW_FAILED 3635 // 通常本文と別の追加試用失敗
+#define IDS_OVERLAP_REVIEW_NOTICE 3636 // 試用結果と前後文脈の説明
+#define IDS_OVERLAP_REVIEW_NO_TEXT 3637 // 片方だけ認識できなかった場合
+#define IDS_SHORT_OVERLAP_REVIEW 3638 // 試用の処理中状態
+#define IDS_RETRANSCRIBE_CHECKING_MODEL 3639 // 再文字起こしの検査待ち状態

@@ -5,7 +5,7 @@
  *
  * @file reading_export.cpp
  * @brief 元行と時刻・話者を保持した整形TXTを構築します
- * @version 1.1.0
+ * @version 1.2.0
  * @date 2026/10/04
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -22,6 +22,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.0.0 Shunji Ogawa 2026/11/17 ADR1447の任意録音開始時刻と連続話者見出しを接続
  * 1.1.0 Shunji Ogawa 2026/11/17 ADR1448の録音開始時刻対応版1.1.0へ版を整合
+ * 1.2.0 Shunji Ogawa 2026/12/04 ADR1465の整形TXTから詳細推定区間を省略
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -44,7 +45,7 @@ namespace {
 //------------------------------------------------------------------------------
 void appendText( std::string &output, const std::string_view text)
 {
-	// 時刻・名前・注記の増加も含めた既存の出力上限を守る
+	// 時刻・名前の増加も含めた既存の出力上限を守る
 	if( text.size() > 4 * K_MAXIMUM_TEXT_BYTES - output.size()) {
 		throw OperationError( ErrorKind::RESULT_TOO_LARGE) ;
 	}
@@ -102,7 +103,7 @@ std::string renderReadingExport( const ExportJobRequest &request)
 						 " / 原文保持行: " + std::to_string( retained) + "\n\n" ; // hashや内部profileは本文へ出さない
 	// 既存投影のgroupを使い、別話者の行を跨いで本文を連結しない
 	for( const auto &group : view.groups()) {
-		const auto	  &first = view.lines()[group.lineIndices.front()] ; // 元話者/注記の参照行
+		const auto	  &first = view.lines()[group.lineIndices.front()] ; // 見出しに使う元話者の参照行
 		TranscriptLine heading ; // 本文を複製せずgroup先頭時刻と話者だけを所有
 		heading.startMs = group.startMs ;
 		heading.endMs = group.endMs ;
@@ -112,12 +113,6 @@ std::string renderReadingExport( const ExportJobRequest &request)
 		// 元行順と各行の改行を保持して置換/原文を投影する
 		for( const auto index : group.lineIndices) {
 			appendText( output, view.lines()[index].text) ;
-			appendText( output, "\n") ;
-		}
-		const auto annotation = formatAttributionRanges( *first.original, view.source()) ; // 元注記
-		// 不明/混在の既存時間範囲は補正文と別の注記として残す
-		if( !annotation.empty()) {
-			appendText( output, annotation) ;
 			appendText( output, "\n") ;
 		}
 		appendText( output, "\n") ;

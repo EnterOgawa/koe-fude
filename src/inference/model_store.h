@@ -5,7 +5,7 @@
  *
  * @file model_store.h
  * @brief 固定モデルの定義と検証中のfile所有権を宣言します
- * @version 1.1.2
+ * @version 1.2.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -32,6 +32,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1451のNemotron 3の固定モデル用途を追加
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463のMossFormer2の試用用途を固定registryへ追加
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -83,7 +84,9 @@ enum class ModelId {
 	/// 16GB評価専用の末尾用途
 	WHOLE_TEXT_MINISTRAL14_B = 14,
 	/// Nemotron 3話者分離用のQ8_0 GGUF
-	NEMOTRON_3_DIARIZATION = 15
+	NEMOTRON_3_DIARIZATION = 15,
+	/// 短い同時発話を二波形に分けるローカル試用資産
+	MOSSFORMER2_OVERLAP = 16
 } ;
 
 /** @brief 単一registryからworker内で選択するnative ASR実装です */

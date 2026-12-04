@@ -5,7 +5,7 @@
  *
  * @file pipeline.cpp
  * @brief 音声処理と話者付き結果の組立てを、UIから独立して実行します
- * @version 1.0.0
+ * @version 1.2.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -31,6 +31,8 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463の通常本文と独立した同時発話の追加再認識を接続
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -423,6 +425,8 @@ std::vector<TranscriptLine> assembleTranscript( const std::span<const TextSegmen
  * @param[in] stop 元user取消し
  * @param[in] progress 任意の同期通知
  * @param[in,out] resources 任意の同期資源制御
+ * @param[in] preprocess ON時に同じ時刻軸のPCMを返す同期前処理。OFF時はNULL可
+ * @param[in] review 同時発話を再認識する任意の同期処理。明示選択時だけ呼び出す
  * @note MSVCのmap move構築は確保を伴うため、製品factoryは値返却を経由しません
  * finish後に結果のmove構築・copy・共有holder確保を行わない同一本体です
  * @see koefude::detail::runPipelineInto
@@ -431,7 +435,7 @@ std::vector<TranscriptLine> assembleTranscript( const std::span<const TextSegmen
 void detail::runPipelineInto( Transcript &result, const std::filesystem::path &input, const EngineOptions &options,
 							 const AudioDecoder &decoder, ITranscriptionEngine &transcriber, ISpeakerDiarizer &diarizer,
 							 const std::stop_token stop, const ProgressCallback &progress,
-							 IPipelineResourceControl *resources)
+							 IPipelineResourceControl *resources, AudioPreprocessor preprocess, OverlapReviewer review)
 {
 	const auto pipelineStart = Clock::now() ; // queue待機を除く合計時間の開始点
 	const auto processingStop = resources ? resources->processingStop() : stop ; // 実効取消し
@@ -472,12 +476,27 @@ void detail::runPipelineInto( Transcript &result, const std::filesystem::path &i
 			throw OperationError( ErrorKind::INTERNAL) ;
 		}
 		const auto decodeStart = Clock::now() ; // decodeと全PCM照合の開始点
-		const auto audio = decoder( input, processingStop, progress) ; // このscopeだけのPCM
+		auto	   audio = decoder( input, processingStop, progress) ; // このscopeだけのPCM
+		const auto original = review && !options.overlapModelRoot.empty() ? audio : AudioData{} ; // 分離は元のPCMを参照
 		checkpoint( PipelineMemoryBoundary::AFTER_DECODE_BEFORE_IDENTITY) ;
 		result.pcmIdentity = fingerprintDecodedPcm( audio, processingStop, progress) ;
-		result.decodeSeconds = elapsedSeconds( decodeStart) ;
-		result.durationSeconds = static_cast<double>( audio.sampleCount()) / K_SAMPLE_RATE ;
+		const auto sampleCount = audio.sampleCount() ; // 元録音の時刻と保存済み照合値を保持
+		result.durationSeconds = static_cast<double>( sampleCount) / K_SAMPLE_RATE ;
 		checkpoint( PipelineMemoryBoundary::AFTER_IDENTITY_BEFORE_ASR) ;
+		// ローカルで選択された場合だけ認識と話者処理に共通するPCMを作る
+		if( options.clearVoice) {
+			// 依存の欠落を前処理なしの成功に読み替えない
+			if( !preprocess) {
+				throw OperationError( ErrorKind::INTERNAL) ;
+			}
+			audio = preprocess( audio, processingStop, progress) ;
+			// 時刻軸が変わった出力を認識へ渡さない
+			if( audio.sampleCount() != sampleCount) {
+				throw OperationError( ErrorKind::INTERNAL) ;
+			}
+			checkpoint( PipelineMemoryBoundary::AFTER_IDENTITY_BEFORE_ASR) ;
+		}
+		result.decodeSeconds = elapsedSeconds( decodeStart) ;
 		const auto transcriptionStart = Clock::now() ; // model検証を含むASR開始点
 		const auto recognition = transcriber.transcribe( audio, options, processingStop, progress) ;
 		// native returnだけでは保持可能な本文の成立としません
@@ -515,6 +534,16 @@ void detail::runPipelineInto( Transcript &result, const std::filesystem::path &i
 		}
 		reportProgress( progress, Stage::COMBINING, 100) ;
 		checkCancelled( stop) ;
+		// 通常結果の成立後にだけ、独立した試用の比較結果を作る
+		if( review && !options.overlapModelRoot.empty() && options.diarization) {
+			result.overlapReview.emplace() ;
+			try {
+				*result.overlapReview = review( original, options, speakerTurns, speakerLines, processingStop, progress) ;
+			} catch( ...) {
+				result.overlapReview->failed = true ; // 追加処理の失敗は通常ASRと話者の結果を置換しない
+				checkCancelled( stop) ;
+			}
+		}
 	} catch( const OperationError &error) {
 		failed = true ;
 		errorKind = error.kind() ;
@@ -541,9 +570,15 @@ void detail::runPipelineInto( Transcript &result, const std::filesystem::path &i
 	}
 	// effective Cancelledを含む資源由来の停止だけを利用可能RAMの分類へ戻します
 	if( resourceFailure.reason != PipelineResourceStopReason::NONE) {
-		failed = true ;
-		errorKind = ErrorKind::INPUT_TOO_LARGE ;
-		errorCode = errorCode != 0 ? errorCode : resourceFailure.code ;
+		// 通常処理の完了後に追加試験だけが資源停止した場合は、通常の話者結果を確定できる
+		if( result.overlapReview && !failed) {
+			result.overlapReview = OverlapReview{} ;
+			result.overlapReview->failed = true ;
+		} else {
+			failed = true ;
+			errorKind = ErrorKind::INPUT_TOO_LARGE ;
+			errorCode = errorCode != 0 ? errorCode : resourceFailure.code ;
+		}
 	}
 	// 元userでない取消しでも、資源観測なしの既存取消し意味は維持します
 	if( failed && (!asrCommitted || !options.diarization || errorKind == ErrorKind::CANCELLED ||

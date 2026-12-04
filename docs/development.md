@@ -1,6 +1,6 @@
 # 製品ソースのビルド
 
-KoeFude 1.1.2 / 2026/11/25 / Shunji Ogawa / MIT License
+KoeFude 1.2.0 / 2026/12/04 / Shunji Ogawa / MIT License
 
 公開ソースはWindows用アプリのビルドに必要な製品ソース・固定依存の準備・利用案内・ライセンスに絞っています。
 研究用ターゲット、評価音声、モデル本体、開発履歴、署名鍵を含みません。
@@ -44,6 +44,8 @@ Vulkan loaderはOSから任意読込みし、ビルドしたアプリの起動�
 CUDAとVulkanは個別にOFFへできます。既定は両方ONです。
 
 Nemotron 3用のCPUランタイムは両構成で専用の `nemotron-3` サブフォルダーに出力します。Nemotron 3を選択する場合にAVX2を含むx86-64-v3対応CPUと追加モデルが必要です。
+
+ソースからビルドしたアプリで同時発話を分離するには、[固定版ONNX](https://huggingface.co/mhavo/mossformer2-ss-16k-onnx/tree/3be7f95237b5121caf41dec4c62b0af341a640af) の `mossformer2_ss_16k.onnx` を実行ファイルの隣の `models` フォルダーへ置きます。アプリが `models.lock.json` のサイズとSHA-256を検証します。公式配布物にはこのモデルが含まれています。
 
 ## 固定依存と再現条件
 

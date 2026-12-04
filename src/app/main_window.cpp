@@ -5,7 +5,7 @@
  *
  * @file main_window.cpp
  * @brief 対応音声を投入して話者付き文字起こしを読むWin32画面を実装します
- * @version 1.1.2
+ * @version 1.2.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -89,6 +89,12 @@
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1454の元音声が見つからない場合の案内を追加
  * 1.1.1 Shunji Ogawa 2026/11/25 ADR1455の起動時の話者分離をSpectralに戻す
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1458の文字起こし前確認とADR1459の話者数初期値を接続
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463のファイル別の同時発話試用と比較閲覧を追加
+ * 1.2.0 Shunji Ogawa 2026/12/04 ADR1464で2人指定時の同時発話分離を初期選択
+ * 1.2.0 Shunji Ogawa 2026/12/04 ADR1466で3人以上の録音にも同時発話分離を用意
+ * 1.2.0 Shunji Ogawa 2026/12/04 ADR1467でモデル確認中の再文字起こしを完了まで保留
  * </pre>
  * @note UIはengineを所有せず、worker終了まで通知先Windowを維持します
  */
@@ -910,12 +916,17 @@ class MainWindow final {
 	 * @brief fileカードを作成して有限queueへ投入します
 	 * @param[in] input 利用者の指定path。workerで改めて検証
 	 * @param[in] newRun trueは明示再実行。falseは登録済みの最新履歴を開きます
-	 * @param[in] recordingStartMinutes 同じ音声の明示再認識でだけ引き継ぐ開始分（0..1439）
+	 * @param[in] recordingStartMinutes 再認識のダイアログへ引き継ぐ開始分（0..1439）。任意
+	 * @param[in] sourceId 再認識元の履歴ID。新規投入は0
 	 */
 	//------------------------------------------------------------------------------
 	void addFile( const std::filesystem::path &input, const bool newRun = false,
-				 const std::optional<std::uint16_t> recordingStartMinutes = std::nullopt)
+				 std::optional<std::uint16_t> recordingStartMinutes = std::nullopt, const std::uint64_t sourceId = 0)
 	{
+		// 同期modalに再入した通知で別のファイル確認を重ねない
+		if( transcriptionPromptDepth_ != 0) {
+			return ;
+		}
 		// 復元前/失敗時の明示dropも既定設定で誤受付しません
 		if( !transcriptionSettingsReady_) {
 			showMessage( transcriptionSettingsLoadNotice_) ;
@@ -960,19 +971,38 @@ class MainWindow final {
 			showModelPreparation() ;
 			return ;
 		}
-		const bool audioApi = selectedModelOptions().asrModel == AsrModel::OPEN_AI_AUDIO ;
+		auto	   options = selectedModelOptions() ; // 受け付けるファイルの設定snapshot
+		const bool audioApi = options.asrModel == AsrModel::OPEN_AI_AUDIO ; // 有料音声送信の経路
 		// キーApply途中や未準備のAPIを別設定/キーへ読み替えません
 		if( audioApi && !apiTextWindow_.audioReady()) {
 			setStatus( {IDS_AUDIO_NOT_READY}) ;
 			return ;
 		}
+		const auto keyRevision = audioApi ? apiTextWindow_.audioCatalog().keyRevision : 0 ; // 確認前の利用キー
+		const auto modelRoot = modelEvent_.plan->effectiveRoot ; // 確認前に準備済みのモデル領域
+		const auto source = rowTarget( sourceId) ; // 確認中に元の履歴が失効し得る
+		// 今回の入力値を確定するまで履歴も送信も受け付けない
+		if( !askTranscriptionOptions( normalized, recordingStartMinutes, options)) {
+			return ;
+		}
+		// modal中の終了や設定変更で、確認した条件と別の新規処理を開始しない
+		if( closing_ || !historyReady_ || !transcriptionSettingsReady_ || !modelReady_ || !modelEvent_.plan ||
+		   modelEvent_.plan->effectiveRoot != modelRoot || !sameModelOptions( options, selectedModelOptions()) ||
+		   (sourceId != 0 && resolveRow( source) >= cards_.size())) {
+			return ;
+		}
+		// 同じリクエストでも確認中にキーが失効すれば、音声は送信しない
+		if( audioApi && (!apiTextWindow_.audioReady() || apiTextWindow_.audioCatalog().keyRevision != keyRevision)) {
+			setStatus( {IDS_AUDIO_NOT_READY}) ;
+			return ;
+		}
 		request.asr().historyId = nextHistoryId_ ;
 		request.asr().audioApiSelected = audioApi ;
-		request.asr().apiKeyRevision = audioApi ? apiTextWindow_.audioCatalog().keyRevision : 0 ;
+		request.asr().apiKeyRevision = keyRevision ;
 		request.asr().input = normalized ;
-		request.asr().options.modelRoot = modelEvent_.plan->effectiveRoot ;
-		request.asr().options = selectedModelOptions() ; // Apply済みの値だけを固定
-		request.asr().options.modelRoot = modelEvent_.plan->effectiveRoot ;
+		options.clearVoice = !audioApi && options.clearVoice ;
+		options.modelRoot = modelRoot ;
+		request.asr().options = std::move( options) ;
 		FileCard card ; // 受付前にpathの所有copyを済ませる新しい記録
 		card.id = nextHistoryId_ ;
 		card.recordingStartMinutes = recordingStartMinutes ;
@@ -991,6 +1021,10 @@ class MainWindow final {
 		if( id == 0) {
 			showMessage( IDS_FULL) ;
 			return ;
+		}
+		// 再認識を実際に受け付けた場合だけ、元の原文に対する案内を取り消す
+		if( sourceId != 0) {
+			parakeetFollowup_.cancel( sourceId) ;
 		}
 		card.operationId = id ;
 		++nextHistoryId_ ;
@@ -1021,6 +1055,13 @@ class MainWindow final {
 		std::optional<ApiAudioResumeToken>			audioResume ;
 		/// popup前後の同じ原文
 		std::optional<SpeakerTextTarget>			projectionTarget ;
+	} ;
+	/** @brief モデルの読取り確認を待つ最新の明示再文字起こし */
+	struct PendingRetranscription {
+		/// 待機開始時の行と原文所有者
+		RowActionTarget			 target ;
+		/// 待機中に別の認識設定へ切り替えないための比較値
+		TranscriptionPreferences preferences ;
 	} ;
 	//------------------------------------------------------------------------------
 	/**
@@ -1445,6 +1486,9 @@ class MainWindow final {
 			case IDC_RETRANSCRIBE: // 既存受付の上限/準備条件を再確認します
 				retranscribe( target.id) ;
 				break ;
+			case IDC_OVERLAP_REVIEW: // 試用結果を通常の保存本文から独立して表示する
+				showOverlapReview( target) ;
+				break ;
 			case IDC_API_TEXT_OPEN: // 選択行全文の一回だけの明示要求
 				openApi( target.id, false) ;
 				break ;
@@ -1562,6 +1606,7 @@ class MainWindow final {
 		options.asrModel = asrModel_ ;
 		options.asrProfile = asrProfile_ ;
 		options.speechFilter = speechFilter_ ;
+		options.clearVoice = clearVoice_ ;
 		options.diarization = diarizationEnabled_ ;
 		options.expectedSpeakers = expectedSpeakers_ ;
 		options.backend = cpuOnlyAsr_ || preferredBackend_ == 1 ? Backend::CPU : Backend::AUTO ;
@@ -1739,6 +1784,11 @@ class MainWindow final {
 								  static_cast<std::uint64_t>( event->progress.stage), event->code) ;
 			modelOperation_ = 0 ;
 			modelDownloadActive_ = false ;
+			// 不足・失敗・取消しの確定後に、別の検査や取得でこの再実行を復活させない
+			if( current && !projectionModelOptions_ && !modelReady_ && pendingRetranscription_) {
+				pendingRetranscription_.reset() ;
+				setStatus( selectedStatus()) ;
+			}
 			// 明示準備の一回意図だけを消費し、起動/Apply/再読からは補助認識を作らない
 			if( current && modelReady_ && !closing_ && pendingProjectionModel_) {
 				// 本文をcopyしない小target付き投影要求
@@ -2036,6 +2086,7 @@ class MainWindow final {
 		asrProfile_ = value.profile ;
 		speakerMethod_ = value.method ;
 		speechFilter_ = value.speechFilter ;
+		clearVoice_ = value.clearVoice ;
 		diarizationEnabled_ = value.diarization ;
 		expectedSpeakers_ = value.expectedSpeakers ;
 		preferredBackend_ = value.backend == Backend::CPU ? 1 : 0 ;
@@ -3343,9 +3394,50 @@ class MainWindow final {
 			showMessage( blocked) ;
 			return ;
 		}
+		// 読取り検査の完了前に準備画面を開かず、最新の明示操作だけを保持する
+		if( !modelReady_ && modelOperation_ != 0 && !modelDownloadActive_ && !projectionModelOptions_) {
+			pendingRetranscription_ =
+				PendingRetranscription{rowTarget( sourceId), transcriptionPreferences( selectedModelOptions())} ;
+			setStatus( {IDS_RETRANSCRIBE_CHECKING_MODEL}) ;
+			return ;
+		}
+		pendingRetranscription_.reset() ; // 確認後の手動操作と待機要求を二重適用しない
 		const std::filesystem::path input = source->path ; // vectorの再確保前にpathを所有copyする
-		parakeetFollowup_.cancel( sourceId) ; // 明示再認識へ旧原文の送信意図を渡しません
-		addFile( input, true, source->recordingStartMinutes) ;
+		addFile( input, true, source->recordingStartMinutes, sourceId) ;
+	}
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief ローカルモデルの読取り確認を待つ一件を、同じ設定と原文に限り再開する
+	 * @note UI thread限定。再開時も既存の開始前ダイアログによる承認を必要とする
+	 */
+	//------------------------------------------------------------------------------
+	void resumePendingRetranscription()
+	{
+		// 明示の待機操作がなければ検査完了だけで再文字起こしを始めない
+		if( !pendingRetranscription_) {
+			return ;
+		}
+		const auto options = selectedModelOptions() ; // 現在の適用済み認識構成
+		// 待機中に変わった設定・元の行・終了操作へ古い意図を引き継がない
+		if( closing_ || !historyReady_ || !transcriptionSettingsReady_ ||
+		   pendingRetranscription_->preferences != transcriptionPreferences( options) ||
+		   resolveRow( pendingRetranscription_->target) >= cards_.size()) {
+			pendingRetranscription_.reset() ;
+			setStatus( selectedStatus()) ;
+			return ;
+		}
+		// 別の確認を操作中、または現在のモデル検査を受領していなければ待つ
+		if( modelOperation_ != 0 || projectionModelOptions_ || followupModalDepth_ != 0 || settingsWindow_.opened() ||
+		   preparationWindow_.opened() || !IsWindowEnabled( window_)) {
+			return ;
+		}
+		const auto sourceId = pendingRetranscription_->target.id ; // 同じ元の履歴番号
+		pendingRetranscription_.reset() ; // ダイアログが通知を再入させても一度だけ続ける
+		setStatus( selectedStatus()) ;
+		// 検査失敗・不足・取消しは既存の案内に任せ、準備済みの同じ構成だけを再開する
+		if( modelReady_ && modelEvent_.terminal && sameModelOptions( options, modelOptions_)) {
+			retranscribe( sourceId) ;
+		}
 	}
 	//------------------------------------------------------------------------------
 	/**
@@ -3545,6 +3637,11 @@ class MainWindow final {
 		// 作成・登録失敗を操作ができたものとして扱わない
 		if( !menu || !AppendMenuW( menu.get(), MF_STRING | (blocked == 0 ? MF_ENABLED : MF_GRAYED), IDC_RETRANSCRIBE,
 								 label.c_str())) {
+			throw OperationError( ErrorKind::INTERNAL, GetLastError()) ;
+		}
+		// 選んだ行がこの起動中に試用した結果を持つ場合だけ比較操作を表示する
+		if( target.source && target.source->overlapReview &&
+		   !AppendMenuW( menu.get(), MF_STRING, IDC_OVERLAP_REVIEW, resource( IDS_OVERLAP_REVIEW_MENU).c_str())) {
 			throw OperationError( ErrorKind::INTERNAL, GetLastError()) ;
 		}
 		// この同期境界で所有する値、または確定状態の検証値です
@@ -5666,6 +5763,10 @@ class MainWindow final {
 																   : IDS_LEGACY_METHOD) +
 					L"\r\n" ;
 			text += processingTimeSummary( *card.result) ;
+			// 文字起こしの原文と区別し、試用結果の確認先を示す
+			if( card.result->overlapReview) {
+				text += L"\r\n" + resource( IDS_OVERLAP_REVIEW_GUIDE) + L"\r\n" ;
+			}
 			if( card.apiAudio) {
 				text += L"\r\n" + apiAudioDetails( *card.apiAudio) + L"\r\n" ;
 			}
@@ -5711,13 +5812,161 @@ class MainWindow final {
 		}
 		refreshDocumentActions() ;
 	}
+	/** @brief 同期modalによる比較閲覧中だけ借用する表示文字列です */
+	struct OverlapReviewDialog {
+		/// ダイアログの表示名
+		std::wstring title ;
+		/// 閉じるボタン名
+		std::wstring close ;
+		/// 選択・コピーできる試用結果
+		std::wstring text ;
+	} ;
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 起動時の表示文字列と閉じる操作だけを処理する
+	 * @param[in] window 自dialogの有効なHWND
+	 * @param[in] message 処理中のWin32通知
+	 * @param[in] wparam 操作通知のcontrol番号
+	 * @param[in] lparam 初期化時だけ借用する表示状態
+	 * @return 処理済みならTRUE、標準処理に委ねる場合はFALSE
+	 */
+	//------------------------------------------------------------------------------
+	static INT_PTR CALLBACK overlapReviewProc( HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept
+	{
+		// 初期化時だけ、同期呼出し元が所有する文字列をcontrolへコピーする
+		if( message == WM_INITDIALOG) {
+			const auto *state = reinterpret_cast<const OverlapReviewDialog *>( lparam) ; // modalの借用表示値
+			SetWindowTextW( window, state->title.c_str()) ;
+			SetDlgItemTextW( window, IDOK, state->close.c_str()) ;
+			SetDlgItemTextW( window, IDC_OVERLAP_REVIEW_TEXT, state->text.c_str()) ;
+			SendDlgItemMessageW( window, IDC_OVERLAP_REVIEW_TEXT, EM_SETSEL, 0, 0) ;
+			return TRUE ;
+		}
+		// 確認表示は通常結果への書込みを伴わずに閉じる
+		if( message == WM_CLOSE || (message == WM_COMMAND && (LOWORD(wparam) == IDOK || LOWORD(wparam) == IDCANCEL))) {
+			EndDialog( window, IDOK) ;
+			return TRUE ;
+		}
+		return FALSE ;
+	}
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 起動中に作成した同時発話の比較結果を、通常本文とは別に表示する
+	 * @param[in] target popup開始時に固定した行と通常本文の所有者
+	 * @throws OperationError 標準ダイアログ生成失敗
+	 */
+	//------------------------------------------------------------------------------
+	void showOverlapReview( const RowActionTarget &target)
+	{
+		// 元結果が更新された場合や別の起動で復元した行には試用結果を流用しない
+		if( resolveRow( target) >= cards_.size() || !target.source || !target.source->overlapReview) {
+			return ;
+		}
+		const auto		   &review = *target.source->overlapReview ; // 同じ本文に対応する試用結果
+		OverlapReviewDialog state{resource( IDS_OVERLAP_REVIEW_MENU), resource( IDS_SETTINGS_CLOSE),
+								  resource( IDS_OVERLAP_REVIEW_NOTICE)} ;
+		// 失敗と候補なしを、それぞれ通常の完了結果と区別して表示する
+		if( review.failed || review.clips.empty()) {
+			state.text += L"\r\n\r\n" + resource( review.failed ? IDS_OVERLAP_REVIEW_FAILED : IDS_OVERLAP_REVIEW_EMPTY) ;
+		}
+		// 4秒の元音声位置と、照合の有無を明示した二波形の本文を並べる
+		for( const auto &clip : review.clips) {
+			state.text +=
+				L"\r\n\r\n" + toWide( formatTimestamp( clip.startMs)) + L" – " + toWide( formatTimestamp( clip.endMs)) ;
+			// 波形を名前・保存済みの元話者IDに対応付けられた場合だけ表示名を使う
+			for( std::size_t track = 0; track < clip.text.size(); ++track) {
+				const int speaker = clip.speakers[track] ; // 0は未確定のA/B
+				state.text += track == 0 ? L"\r\nA" : L"\r\nB" ;
+				// 試用中に表示名が変更されていれば同じ本文の現行名を表示する
+				if( speaker > 0) {
+					const auto name = target.source->speakerNames.find( speaker) ;
+					const auto display = name == target.source->speakerNames.end()
+											 ? resource( IDS_SPEAKER) + std::to_wstring( speaker)
+											 : toWide( name->second) ;
+					state.text += L" [" + display + L"]" ;
+				}
+				state.text += L"  " + (clip.text[track].empty() ? resource( IDS_OVERLAP_REVIEW_NO_TEXT)
+																: toWide( clip.text[track])) ;
+			}
+		}
+		FollowupModalScope modal( followupModalDepth_) ; // 比較中に別のお知らせを重ねない
+		const auto shown = DialogBoxParamW( GetModuleHandleW( nullptr), MAKEINTRESOURCEW(IDD_OVERLAP_REVIEW), window_,
+										   overlapReviewProc, reinterpret_cast<LPARAM>( &state)) ;
+		// 標準ダイアログ生成失敗を単なる閉じる操作にしない
+		if( shown == -1) {
+			throw OperationError( ErrorKind::INTERNAL, GetLastError()) ;
+		}
+	}
 	/** @brief 同期modal dialogの間だけ借用する小さい時計編集状態です */
 	struct RecordingClockDialog {
 		/// dialogより長寿命の自MainWindow。所有しません
 		MainWindow					*owner = nullptr ;
 		/// 適用前または検証済み適用後の開始分（0..1439）
 		std::optional<std::uint16_t> minutes ;
+		/// 新規の文字起こしで表示する左欄と同じファイル名。時刻編集では空
+		std::wstring				 inputName{} ;
+		/// 確認前または確認で選んだ話者数。0は自動
+		int							 speakers = 0 ;
+		/// 話者数を指定できる処理方式かどうか
+		bool						 speakerCountEnabled = false ;
+		/// 選択された認識方式が同時発話の追加試用に対応するか
+		bool						 canReviewOverlap = false ;
+		/// 人数を戻したときにも使う、今回だけの同時発話分離の選択
+		bool						 reviewOverlap = true ;
 	} ;
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 受付前にファイルごとの録音開始時刻と話者数を確認する
+	 * @param[in] input 提示するファイル名の参照元。同期呼出し中だけ借用
+	 * @param[in,out] minutes 元の録音開始分を表示し、承認時に選択値へ置換。空欄は未設定
+	 * @param[in,out] options 適用済み設定のコピー。承認時に今回の話者数と試用選択を置換
+	 * @return 明示開始ならtrue、取消しならfalse
+	 * @throws OperationError ダイアログを作成できなかった場合
+	 */
+	//------------------------------------------------------------------------------
+	[[nodiscard]] bool askTranscriptionOptions( const std::filesystem::path	&input,
+											   std::optional<std::uint16_t> &minutes, EngineOptions &options)
+	{
+		const bool canChoose = options.diarization && options.speakerMethod != SpeakerMethod::NEMOTRON_3 ; // 今回の方式
+		const bool canReview = canChoose && options.asrModel == AsrModel::PARAKEET &&
+							   options.asrProfile == AsrProfile::QUALITY && options.speechFilter ; // 追加認識の対象
+		bool			   reviewOverlap = canReview ; // 対象の認識方式では分離を初期選択する
+		FollowupModalScope ownPrompt( transcriptionPromptDepth_) ; // 二重投入のmodalを抑止
+		FollowupModalScope followup( followupModalDepth_) ; // 受付確認中の別の通知を抑止
+#if defined(KOEFUDE_WINDOW_TESTING)
+		static_cast<void>( input) ;
+		// 隔離試験だけは標準dialogの応答を置き換えられる
+		if( testHooks_.transcriptionOptions &&
+		   !testHooks_.transcriptionOptions( minutes, options.expectedSpeakers, canChoose, reviewOverlap)) {
+			return false ;
+		}
+#else
+		// 隔離した明示診断の起動引数は従来どおり自動で認識経路へ送る
+		if( diagnosticLog_.currentMode()) {
+			return true ;
+		}
+		RecordingClockDialog state{this,	  minutes,	input.filename().wstring(), options.expectedSpeakers,
+								   canChoose, canReview} ; // 確認中だけ所有する入力値
+		const auto chosen = DialogBoxParamW( GetModuleHandleW( nullptr), MAKEINTRESOURCEW(IDD_TRANSCRIPTION_OPTIONS),
+											window_, recordingClockProc, reinterpret_cast<LPARAM>( &state)) ;
+		// ダイアログ生成失敗を取消しと区別する
+		if( chosen == -1) {
+			throw OperationError( ErrorKind::INTERNAL, GetLastError()) ;
+		}
+		// 取消しでは呼出し元の値を変更しない
+		if( chosen != IDOK) {
+			return false ;
+		}
+		minutes = state.minutes ;
+		options.expectedSpeakers = state.speakers ;
+		reviewOverlap = state.reviewOverlap ;
+#endif
+		// 試用モデルは試用版の既知の同梱領域だけから読み、通常モデルとは独立に検証する
+		if( canReview && options.expectedSpeakers >= 2 && reviewOverlap) {
+			options.overlapModelRoot = modelRoot_ ;
+		}
+		return true ;
+	}
 	//------------------------------------------------------------------------------
 	/**
 	 * @brief 同じ行/sourceへ録音開始分を適用し、普通履歴workerへ保存要求します
@@ -5771,12 +6020,41 @@ class MainWindow final {
 			if( message == WM_INITDIALOG) {
 				state = reinterpret_cast<RecordingClockDialog *>( lparam) ;
 				SetWindowLongPtrW( window, DWLP_USER, lparam) ;
-				SetWindowTextW( window, resource( IDS_RECORDING_CLOCK_MENU).c_str()) ;
-				SetDlgItemTextW( window, IDC_RECORDING_CLOCK_LABEL, resource( IDS_RECORDING_CLOCK_LABEL).c_str()) ;
-				SetDlgItemTextW( window, IDOK, resource( IDS_SETTINGS_APPLY).c_str()) ;
-				SetDlgItemTextW( window, IDC_RECORDING_CLOCK_CLEAR, resource( IDS_RECORDING_CLOCK_CLEAR).c_str()) ;
-				SetDlgItemTextW( window, IDCANCEL, resource( IDS_SETTINGS_CLOSE).c_str()) ;
-				SendDlgItemMessageW( window, IDC_RECORDING_CLOCK_EDIT, EM_SETLIMITTEXT, 5, 0) ;
+				const bool starting = GetDlgItem( window, IDC_TRANSCRIPTION_SPEAKERS) != nullptr ; // 使用するtemplate
+				SetWindowTextW( window,
+							   resource( starting ? IDS_TRANSCRIPTION_OPTIONS : IDS_RECORDING_CLOCK_MENU).c_str()) ;
+				SetDlgItemTextW( window, IDC_RECORDING_CLOCK_LABEL,
+								resource( starting ? IDS_TRANSCRIPTION_TIME : IDS_RECORDING_CLOCK_LABEL).c_str()) ;
+				SetDlgItemTextW( window, IDOK,
+								resource( starting ? IDS_TRANSCRIPTION_START : IDS_SETTINGS_APPLY).c_str()) ;
+				SetDlgItemTextW( window, IDCANCEL, resource( starting ? IDS_MESSAGE_CANCEL : IDS_SETTINGS_CLOSE).c_str()) ;
+				SendDlgItemMessageW( window, IDC_RECORDING_CLOCK_EDIT, EM_SETLIMITTEXT, starting ? 6 : 5, 0) ;
+				// 文字起こし前の確認だけに、実ファイル名と人数の選択肢を表示する
+				if( starting && state) {
+					SetDlgItemTextW( window, IDC_TRANSCRIPTION_INPUT_NAME, state->inputName.c_str()) ;
+					SetDlgItemTextW( window, IDC_TRANSCRIPTION_SPEAKER_LABEL,
+									resource( IDS_TRANSCRIPTION_SPEAKERS).c_str()) ;
+					const auto combo = GetDlgItem( window, IDC_TRANSCRIPTION_SPEAKERS) ; // このdialog内の標準非sort欄
+					// 0を自動とし、1〜20人を人数と同じindexへ登録する
+					for( int count = 0; count <= 20; ++count) {
+						const auto label = count == 0 ? resource( IDS_AUTO_SPEAKERS)
+													  : std::to_wstring( count) + resource( IDS_SPEAKER_COUNT) ;
+						// 不完全な項目表で誤った人数を受け付けない
+						if( SendMessageW( combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>( label.c_str())) != count) {
+							EndDialog( window, -1) ;
+							return TRUE ;
+						}
+					}
+					SendMessageW( combo, CB_SETCURSEL, state->speakerCountEnabled ? state->speakers : 0, 0) ;
+					EnableWindow( combo, state->speakerCountEnabled) ;
+					SetDlgItemTextW( window, IDC_OVERLAP_REVIEW_CHECK, resource( IDS_OVERLAP_REVIEW_CHECK).c_str()) ;
+					const bool overlapEnabled = state->canReviewOverlap && state->speakers >= 2 ; // 初期人数での利用可否
+					CheckDlgButton( window, IDC_OVERLAP_REVIEW_CHECK,
+								   overlapEnabled && state->reviewOverlap ? BST_CHECKED : BST_UNCHECKED) ;
+					EnableWindow( GetDlgItem( window, IDC_OVERLAP_REVIEW_CHECK), overlapEnabled) ;
+				} else {
+					SetDlgItemTextW( window, IDC_RECORDING_CLOCK_CLEAR, resource( IDS_RECORDING_CLOCK_CLEAR).c_str()) ;
+				}
 				// 未設定には現在時刻などの既定値を捏造しない
 				if( state && state->minutes) {
 					SetDlgItemTextW( window, IDC_RECORDING_CLOCK_EDIT,
@@ -5787,6 +6065,21 @@ class MainWindow final {
 			// 初期化前または無効ownerの通知を処理しない
 			if( !state || !state->owner) {
 				return FALSE ;
+			}
+			// 2人以上の指定では同じ確認画面で最後に選んだ値を表示する
+			if( message == WM_COMMAND && LOWORD(wparam) == IDC_TRANSCRIPTION_SPEAKERS &&
+			   HIWORD(wparam) == CBN_SELCHANGE) {
+				const auto count = SendDlgItemMessageW( window, IDC_TRANSCRIPTION_SPEAKERS, CB_GETCURSEL, 0, 0) ;
+				const bool overlapEnabled = state->canReviewOverlap && count >= 2 ; // 変更後の人数での利用可否
+				CheckDlgButton( window, IDC_OVERLAP_REVIEW_CHECK,
+							   overlapEnabled && state->reviewOverlap ? BST_CHECKED : BST_UNCHECKED) ;
+				EnableWindow( GetDlgItem( window, IDC_OVERLAP_REVIEW_CHECK), overlapEnabled) ;
+				return TRUE ;
+			}
+			// 明示選択をこのファイルの確認中だけ覚える
+			if( message == WM_COMMAND && LOWORD(wparam) == IDC_OVERLAP_REVIEW_CHECK && HIWORD(wparam) == BN_CLICKED) {
+				state->reviewOverlap = IsDlgButtonChecked( window, IDC_OVERLAP_REVIEW_CHECK) == BST_CHECKED ;
+				return TRUE ;
 			}
 			// close/Escはmetadataを変更せず終了する
 			if( message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
@@ -5804,22 +6097,37 @@ class MainWindow final {
 				std::array<wchar_t, 7> text{} ; // 終端と過長検出を含む小さいUTF-16 buffer
 				const int			   length = GetDlgItemTextW( window, IDC_RECORDING_CLOCK_EDIT, text.data(),
 																static_cast<int>( text.size())) ; // 読取文字数
-				const bool digits = GetWindowTextLengthW( GetDlgItem( window, IDC_RECORDING_CLOCK_EDIT)) == 5 &&
-									length == 5 && text[2] == L':' && text[0] >= L'0' && text[0] <= L'2' &&
+				const auto			   combo = GetDlgItem( window, IDC_TRANSCRIPTION_SPEAKERS) ; // 時刻の事後編集ではNULL
+				const bool			   digits = length == 5 && text[2] == L':' && text[0] >= L'0' && text[0] <= L'2' &&
 									text[1] >= L'0' && text[1] <= L'9' && text[3] >= L'0' && text[3] <= L'5' &&
 									text[4] >= L'0' && text[4] <= L'9' ; // 未検証数字を分へ変換しない
-				// 24時以上や空欄は解除と区別して利用者へ形式を案内する
-				if( !digits || (text[0] == L'2' && text[1] > L'3')) {
+				const bool unset = combo && length == 0 ; // 文字起こし前は空欄で開始できる
+				// 正しい時刻か、空欄を許可した入口だけを受け付ける
+				if( !unset && (!digits || (text[0] == L'2' && text[1] > L'3'))) {
+					const UINT invalid = combo ? IDS_TRANSCRIPTION_TIME_INVALID : IDS_RECORDING_CLOCK_INVALID ;
 #if defined(KOEFUDE_WINDOW_TESTING)
-					state->owner->showMessage( IDS_RECORDING_CLOCK_INVALID) ;
+					state->owner->showMessage( invalid) ;
 #else
-					showMessageDialog( window, resource( IDS_RECORDING_CLOCK_INVALID).c_str(),
-									  resource( IDS_RECORDING_CLOCK_MENU).c_str(), MB_OK | MB_ICONINFORMATION) ;
+					showMessageDialog( window, resource( invalid).c_str(),
+									  resource( combo ? IDS_TRANSCRIPTION_OPTIONS : IDS_RECORDING_CLOCK_MENU).c_str(),
+									  MB_OK | MB_ICONINFORMATION) ;
 #endif
 					return TRUE ;
 				}
-				state->minutes = static_cast<std::uint16_t>( ((text[0] - L'0') * 10 + text[1] - L'0') * 60 +
-															(text[3] - L'0') * 10 + text[4] - L'0') ;
+				// 人数の選択を許可する方式だけに、このジョブの人数を適用する
+				if( combo && state->speakerCountEnabled) {
+					const auto selected = SendMessageW( combo, CB_GETCURSEL, 0, 0) ; // 自動または1〜20人
+					// 無効な選択のまま現在の値を上書きしない
+					if( selected < 0 || selected > 20) {
+						return TRUE ;
+					}
+					state->speakers = static_cast<int>( selected) ;
+				}
+				state->minutes =
+					unset
+						? std::nullopt
+						: std::optional<std::uint16_t>( static_cast<std::uint16_t>(
+							  ((text[0] - L'0') * 10 + text[1] - L'0') * 60 + (text[3] - L'0') * 10 + text[4] - L'0')) ;
 				EndDialog( window, IDOK) ;
 				return TRUE ;
 			}
@@ -7012,6 +7320,7 @@ class MainWindow final {
 		if( !hadFollowup) {
 			pumpStatusNotice() ; // 同じpollの既存完了確認へ詳細通知を重ねません
 		}
+		resumePendingRetranscription() ; // 全通知回収後、既存の確認を重ねない境界で進める
 		// 終了待ちの案内を通常進捗が上書きしない
 		if( closing_) {
 			setStatus( {IDS_STOPPING}) ;
@@ -7481,6 +7790,7 @@ class MainWindow final {
 						return 0 ;
 					}
 					self->closing_ = true ;
+					self->pendingRetranscription_.reset() ; // 終了を取り消しても古い再実行は復活させない
 					// 更新の明示終了だけは保存完了後のlaunchまでownerを保持します
 					if( self->updater_ && !self->updateCloseIntent_) {
 						self->updater_->requestStop() ;
@@ -7624,9 +7934,11 @@ class MainWindow final {
 	/// Apply済みの次job設定
 	bool											 diarizationEnabled_ = true ;
 	/// Apply済みの任意人数、0は自動
-	int												 expectedSpeakers_ = 0 ;
+	int												 expectedSpeakers_ = K_DEFAULT_SPEAKER_COUNT ;
 	/// 次jobで発話がある区間を抽出して認識する
 	bool											 speechFilter_ = true ;
+	/// ローカル文字起こしの適用済みクリアボイス選好
+	bool											 clearVoice_ = true ;
 	/// resize時も保持する現在fileの説明
 	std::wstring									 chatHeading_ ;
 	/// 推論なしの最新表示準備worker
@@ -7671,6 +7983,8 @@ class MainWindow final {
 	ParakeetApiFollowup								 parakeetFollowup_ ;
 	/// UI threadの自所有modalだけ
 	mutable unsigned								 followupModalDepth_ = 0 ;
+	/// 受付前のファイル確認を重ねて開かないための専用modal深さ
+	unsigned										 transcriptionPromptDepth_ = 0 ;
 	/// 同じAPI設定を借用する四tab
 	SettingsWindow									 settingsWindow_{apiTextWindow_} ;
 	/// 単独network/hash/trust worker
@@ -7731,6 +8045,8 @@ class MainWindow final {
 	bool											 modelDownloadActive_ = false ;
 	/// 一つのrootで現在の全依存を検証済みの場合true
 	bool											 modelReady_ = false ;
+	/// ローカルモデル確認中に受けた最新の再実行操作
+	std::optional<PendingRetranscription>			 pendingRetranscription_ ;
 	/// 最大32件の、永続履歴に対応するUI所有値
 	std::vector<FileCard>							 cards_ ;
 	/// 明示保存operation IDと履歴IDの対応

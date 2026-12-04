@@ -5,7 +5,7 @@
  *
  * @file compact_status.h
  * @brief 常設状態を短い語句と実進捗だけへ変換します
- * @version 1.0.0
+ * @version 1.2.0
  * @date 2026/11/10
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -18,6 +18,9 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1428の関数ヘッダーを上下区切り線と複数行へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463の同時発話分離の短い状態を追加
+ * 1.2.0 Shunji Ogawa 2026/12/04 ADR1467の再文字起こしのモデル確認待ちを表示
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -43,8 +46,9 @@ namespace koefude {
 [[nodiscard]] inline UINT compactStatusResource( UINT id) noexcept
 {
 	// Stage順を維持し、本文を翻訳文字列から解析しません
-	constexpr std::array STAGES{IDS_SHORT_VALIDATING, IDS_SHORT_DECODING,  IDS_SHORT_LOADING, IDS_SHORT_TRANSCRIBING,
-								IDS_SHORT_DIARIZING,  IDS_SHORT_COMBINING, IDS_SHORT_SAVING,  IDS_SHORT_DONE} ;
+	constexpr std::array STAGES{
+		IDS_SHORT_VALIDATING, IDS_SHORT_DECODING, IDS_SHORT_LOADING, IDS_SHORT_TRANSCRIBING, IDS_SHORT_DIARIZING,
+		IDS_SHORT_COMBINING,  IDS_SHORT_SAVING,	  IDS_SHORT_DONE,	 IDS_SHORT_CLEAR_VOICE,	 IDS_SHORT_OVERLAP_REVIEW} ;
 	// 連続した音声段階IDだけを、同じ順序の短い段階名へ対応付ける
 	if( id >= IDS_STAGES && id < IDS_STAGES + STAGES.size()) {
 		return STAGES[id - IDS_STAGES] ;
@@ -60,6 +64,9 @@ namespace koefude {
 		// 受付待ちの通常状態
 		case IDS_READY:
 			return IDS_SHORT_READY ;
+		// 読取り検査の待機はダウンロードや認識中と区別して表示する
+		case IDS_RETRANSCRIBE_CHECKING_MODEL:
+			return IDS_RETRANSCRIBE_CHECKING_MODEL ;
 		// 音声と整形の待機要求を同じキュー待ち表示へまとめる
 		case IDS_QUEUED:
 		case IDS_READING_QUEUED:

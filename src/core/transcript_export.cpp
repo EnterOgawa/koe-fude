@@ -5,7 +5,7 @@
  *
  * @file transcript_export.cpp
  * @brief 時刻・話者付きtextを生成し、明示出力先へ保存します
- * @version 1.1.0
+ * @version 1.2.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -25,6 +25,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.0.0 Shunji Ogawa 2026/11/17 ADR1447の任意録音開始時刻と連続話者見出しを接続
  * 1.1.0 Shunji Ogawa 2026/11/17 ADR1448の録音開始時刻対応版1.1.0へ版を整合
+ * 1.2.0 Shunji Ogawa 2026/12/04 ADR1465の原文TXTから詳細推定区間を省略
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -389,17 +390,12 @@ std::string renderTranscript( const Transcript &transcript, const ExportFormat f
 		if( line.startMs < 0 || line.endMs < line.startMs || line.endMs > K_MAXIMUM_TIMELINE_MS) {
 			throw OperationError( ErrorKind::INVALID_TIMELINE) ;
 		}
-		const auto label = formatSpeakerLabel( line, transcript) ; // 名前と記録済みの理由
-		const auto annotation = formatAttributionRanges( line, transcript) ; // 元時刻の推定範囲
 		// text形式は原文の改行と句読点を保持する
 		if( format == ExportFormat::PLAIN_TEXT) {
-			output += formatSpeechHeading( line, transcript, startMinutes) + "\n" + line.text + "\n" ;
-			// 推定範囲は本文の後の独立した注記として保存する
-			if( !annotation.empty()) {
-				output += annotation + "\n" ;
-			}
-			output += "\n" ;
+			output += formatSpeechHeading( line, transcript, startMinutes) + "\n" + line.text + "\n\n" ;
 		} else {
+			const auto label = formatSpeakerLabel( line, transcript) ; // 名前と記録済みの理由
+			const auto annotation = formatAttributionRanges( line, transcript) ; // 字幕に添える元時刻の推定範囲
 			output += std::to_string( ++cue) + "\n" + formatTimestamp( line.startMs, format == ExportFormat::SRT) +
 					  " --> " + formatTimestamp( std::max( line.endMs, line.startMs + 1), format == ExportFormat::SRT) +
 					  "\n" + escapeSubtitle( label) + ": " + escapeSubtitle( line.text) + "\n" ;

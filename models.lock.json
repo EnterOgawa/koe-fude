@@ -333,6 +333,16 @@
       "revision": "f667ed73aee57d40cc39428eb768b4fd87a0a29e",
       "license": "OpenMDW 1.1",
       "source": "https://huggingface.co/nvidia/Nemotron-3-Diarization/tree/f667ed73aee57d40cc39428eb768b4fd87a0a29e"
+    },
+    {
+      "id": "mossformer2-ss-16k",
+      "file": "mossformer2_ss_16k.onnx",
+      "size": 245120037,
+      "sha256": "54f956bd96736b6f8713d6d31599c31f12cfe591875768088cbe893193f7f1b6",
+      "revision": "3be7f95237b5121caf41dec4c62b0af341a640af",
+      "license": "Apache-2.0",
+      "source": "https://huggingface.co/mhavo/mossformer2-ss-16k-onnx/tree/3be7f95237b5121caf41dec4c62b0af341a640af",
+      "bundled_only": true
     }
   ],
   "shared_roles": {

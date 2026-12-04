@@ -2,7 +2,7 @@
 /**
  * @file ui_en.rcinc
  * @brief 言語別のUI文字列と標準menuを定義します。
- * @version 1.1.2
+ * @version 1.2.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @copyright Copyright (c) 2026 Shunji Ogawa. MIT License.
@@ -45,6 +45,10 @@
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1454の元音声が見つからない場合の案内を追加
  * 1.1.1 Shunji Ogawa 2026/11/25 ADR1455のSpectralの表示名を更新
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457とADR1458の操作ラベルを追加
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463の同時発話の試用選択と結果文言を追加
+ * 1.2.0 Shunji Ogawa 2026/12/04 ADR1466で同時発話分離の対象を表示
+ * 1.2.0 Shunji Ogawa 2026/12/04 ADR1467のモデル確認待ちを表示
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -218,6 +222,10 @@ BEGIN
     165 "Combining speakers and timestamps"
     166 "Saving"
     167 "Complete"
+    168 "Enhancing voice"
+    169 "Separating and recognizing overlapping speech"
+    IDS_SHORT_OVERLAP_REVIEW "Separating overlapping speech"
+    IDS_SHORT_CLEAR_VOICE "Enhancing voice"
     IDS_FILTER_LABEL "Show"
     IDS_FILTER_ALL "All speakers"
     IDS_UNKNOWN "Unknown speaker"
@@ -310,6 +318,7 @@ BEGIN
     IDS_SETTINGS_UI "Display language"
     IDS_SETTINGS_METHOD "Speaker method"
     IDS_SETTINGS_VAD "Recognize speech regions only"
+    IDS_SETTINGS_CLEAR_VOICE "Clear Voice (reduce noise and clarify speech)"
     IDS_SETTINGS_APPLY "Apply"
     IDS_SETTINGS_CLOSE "Close"
     IDS_SETTINGS_NOTE "Apply affects future audio. Close discards unapplied edits."
@@ -449,6 +458,19 @@ BEGIN
     IDS_RECORDING_CLOCK_CLEAR "Clear"
     IDS_RECORDING_CLOCK_INVALID "Enter ASCII HH:mm from 00:00 to 23:59. Choose Clear to remove the setting."
     IDS_RECORDING_CLOCK_UNSAVED "The recording start time is not saved. Apply the same time again and complete saving before removing this history."
+    IDS_TRANSCRIPTION_OPTIONS "Transcription settings"
+    IDS_TRANSCRIPTION_TIME "Recording start time (optional, HH:mm)"
+    IDS_TRANSCRIPTION_SPEAKERS "Speaker count"
+    IDS_TRANSCRIPTION_START "Start transcription"
+    IDS_TRANSCRIPTION_TIME_INVALID "Enter a time from 00:00 to 23:59 as HH:mm, or leave the field blank."
+    IDS_OVERLAP_REVIEW_CHECK "Separate overlapping speech (Parakeet Quality, up to two at once)"
+    IDS_OVERLAP_REVIEW_MENU "Separated speech review…"
+    IDS_OVERLAP_REVIEW_GUIDE "Right-click the file and choose Separated speech review."
+    IDS_OVERLAP_REVIEW_EMPTY "No overlapping speech was found for separation."
+    IDS_OVERLAP_REVIEW_FAILED "Overlapping speech could not be separated. Check that the separation model is available. The regular transcript is available."
+    IDS_OVERLAP_REVIEW_NOTICE "Shows up to eight clips, prioritizing longer estimated overlaps. Each clip includes surrounding speech. A and B without speaker names are unassigned."
+    IDS_OVERLAP_REVIEW_NO_TEXT "No recognized text"
+    IDS_RETRANSCRIBE_CHECKING_MODEL "Checking models"
     IDS_API_OPEN_PROCESSING "Improve text with API (processing)"
     IDS_API_OPEN_INCOMPLETE "Improve text with API (transcript incomplete)"
     IDS_API_OPEN_CHECK_SAVE "Improve text with API (check saved results)"

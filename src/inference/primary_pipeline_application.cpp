@@ -5,7 +5,7 @@
  *
  * @file primary_pipeline_application.cpp
  * @brief 一開始snapshotと最終解放までの主処理RAM監視を実装します
- * @version 1.0.0
+ * @version 1.2.0
  * @date 2026/10/21
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -20,10 +20,14 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463の製品のローカル処理へ同時発話の試用を接続
  * </pre>
  */
 //------------------------------------------------------------------------------
 #include "inference/primary_pipeline_application.h"
+#include "inference/clear_voice.h"
+#include "inference/overlap_review.h"
 #include "inference/local_engines.h"
 #include "platform/audio_decoder.h"
 #include <atomic>
@@ -467,7 +471,7 @@ std::shared_ptr<const Transcript> detail::runPrimaryPipelineWithServices( const 
 		control.start() ;
 		auto holder = std::make_shared<Transcript>() ; // decode前に確保する唯一の共有holder
 		detail::runPipelineInto( *holder, input, options, services.decoder, services.transcriber, services.diarizer,
-								stop, guardedProgress, &control) ;
+								stop, guardedProgress, &control, clearVoiceAudio, reviewOverlappingSpeech) ;
 		// finalization後は確保済みholderの共有const化だけで返します
 		checkCancelled( stop) ;
 		return holder ;

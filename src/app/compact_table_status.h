@@ -5,7 +5,7 @@
  *
  * @file compact_table_status.h
  * @brief 一覧状態を型付き値から記号と短い実応答モデルへ変換します
- * @version 1.0.0
+ * @version 1.2.0
  * @date 2026/11/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -19,6 +19,8 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1428の関数ヘッダーを上下区切り線と複数行へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463の同時発話分離を認識処理中として表示
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -91,7 +93,7 @@ enum class CompactTableState {
 [[nodiscard]] inline CompactTableState compactAsrState( UINT id, ErrorKind error)
 {
 	// 実段階は完了通知まで成功にしません
-	if( id >= IDS_STAGES && id <= IDS_STAGES + static_cast<UINT>( Stage::COMPLETED)) {
+	if( id >= IDS_STAGES && id <= IDS_STAGES + static_cast<UINT>( Stage::SEPARATING_OVERLAP)) {
 		return CompactTableState::ACTIVE ;
 	}
 	// 型付きresourceだけで状態を判定します

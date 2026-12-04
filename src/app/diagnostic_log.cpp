@@ -5,7 +5,7 @@
  *
  * @file diagnostic_log.cpp
  * @brief 試験時だけの有界な診断イベントfileを実装します
- * @version 1.0.0
+ * @version 1.2.0
  * @date 2026/09/28
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -27,6 +27,8 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
+ * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463の同時発話分離の診断段階を受理
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -561,7 +563,7 @@ void DiagnosticLog::correctionTerminal( std::uint64_t historyId, std::uint64_t o
 	// 6phaseも未定義enum/率を行へ出しません
 	for( const auto &phase : snapshot.phases) {
 		// 不正観測は診断だけを失敗させます
-		if( phase.observed && (static_cast<unsigned>( phase.stage) > 7 || (phase.percent && *phase.percent > 100))) {
+		if( phase.observed && (phase.stage > Stage::SEPARATING_OVERLAP || (phase.percent && *phase.percent > 100))) {
 			failed_ = true ;
 			return ;
 		}
