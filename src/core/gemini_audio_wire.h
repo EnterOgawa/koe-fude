@@ -14,6 +14,7 @@
  * VerNo. author        update      comment
  * 1.3.0  Shunji Ogawa  2026/12/14  新規作成
  * 1.3.0  Shunji Ogawa  2026/12/14  ADR1473の話者指定と語ごとの話者照合を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -46,10 +47,12 @@ constexpr std::size_t			  K_GEMINI_AUDIO_RESPONSE_LIMIT = 8 * 1024 * 1024 ; // �
 /**
  * @brief Geminiの完了応答から原文、窓全体の語時刻、要求時の語別話者を独立に取り出します
  * @param[in] response 呼出し中だけ借用する一窓のHTTP終端とUTF-8応答本文
- * @param[in] sentSamples 当窓に実際に含めた16kHz monoのsample数
+ * @param[in] sentSamples 当窓で送信した16kHz monoのsample数。有効範囲は1 sampleから600秒分
  * @param[in] speakerDiarization 送信時にGoogleの話者分離を指定した窓だけtrue
- * @return 所有する原文と全語対応時の語列。話者は窓内ms・UTF-8半開byte範囲を検証した語だけを返します
- * 通信失敗・未完了・本文不正では本文と語情報を返さず、送信試行の有無と数値診断を保持します
+ * @return 完了時はcomplete=trueと所有UTF-8原文を返します。明示的な空本文も有効です
+ * 全語の対応が確定したときは窓内msの語時刻を、話者分離要求時は確定語の話者とUTF-8半開byte範囲も返します
+ * 失敗時はcomplete=falseで本文と語列は空です。HTTP status、元通信または固定検証codeを保持し、
+ * 課金状態は送信試行済みならOUTCOME_UNKNOWN、未試行ならNOT_SENTです
  */
 //------------------------------------------------------------------------------
 [[nodiscard]] ApiAudioChunkResult parseGeminiAudioResponse( const ApiAudioHttpResponse &response,
@@ -59,7 +62,7 @@ constexpr std::size_t			  K_GEMINI_AUDIO_RESPONSE_LIMIT = 8 * 1024 * 1024 ; // �
 /**
  * @brief 逐次照合と表示で共通の区切りを判定します
  * @param[in] text 本文から借用するUTF-8範囲
- * @return 空または許可された空白・約物だけならtrue
+ * @return 空または許可された空白・約物だけならtrue、それ以外はfalse
  */
 //------------------------------------------------------------------------------
 [[nodiscard]] bool				  isGeminiTextSeparator( std::string_view text) noexcept ;

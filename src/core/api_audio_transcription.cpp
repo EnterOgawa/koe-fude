@@ -25,6 +25,7 @@
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1473のGoogle話者の照合条件と応答を保存検証へ接続
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGeminiの新規送信計画に話者分離を指定
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGemini送信計画に処理後PCMの照合値を保存
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -309,6 +310,7 @@ Json chunkJson( const ApiAudioChunkResult &c)
 		}
 		value["speaker_words"] = std::move( words) ;
 	}
+	// 応答末尾の発話欠落を疑う場合だけ保存データへ警告を記録する
 	if( c.coverageWarning) {
 		value["coverage_warning"] = true ;
 	}
@@ -343,10 +345,13 @@ ApiAudioChunkResult readChunk( const Json &c)
 	// Gemini応答だけがこの任意fieldを保持します
 	if( c.contains( "words")) {
 		const auto &words = c.at( "words") ; // 受信済み有界語列
+		// 配列形式と件数を検証してから各語の時刻を復元する
 		if( !words.is_array() || words.empty() || words.size() > K_MAXIMUM_ASR_TOKENS) {
 			invalid() ;
 		}
+		// 保存した語時刻を順に読み、形状を照合してから応答に戻す
 		for( const auto &word : words) {
+			// 開始・終了・本文終端の三項を持たない保存語を拒否する
 			if( !word.is_array() || word.size() != 3) {
 				invalid() ;
 			}
@@ -1243,11 +1248,13 @@ void validateApiAudioRecord( const ApiAudioRecord &r, const Transcript *source)
 			invalid() ;
 		}
 		static_cast<void>( toWide( c.text)) ;
+		// Geminiの完全応答で全語時刻がある場合だけ末尾の被覆警告を許す
 		if( c.coverageWarning && (r.plan.version != K_GEMINI_AUDIO_PLAN || !c.complete || c.tokens.empty())) {
 			invalid() ;
 		}
 		// 語時刻を履歴に入れる前に窓と本文への対応を確認します
 		if( !c.tokens.empty()) {
+			// 完全なGemini応答以外の余分な語列と保存上限を超える語列を拒否する
 			if( r.plan.version != K_GEMINI_AUDIO_PLAN || !c.complete ||
 			   c.tokens.size() > K_MAXIMUM_ASR_TOKENS - tokenCount) {
 				invalid() ;
@@ -1256,7 +1263,9 @@ void validateApiAudioRecord( const ApiAudioRecord &r, const Transcript *source)
 			std::int64_t previousEnd = 0 ; // 直前に確認した語の相対ms終端
 			std::size_t	 previousByte = 0 ; // 同一本文中の直前終端
 			const auto length = static_cast<std::int64_t>( (r.plan.windows[i].end - r.plan.windows[i].begin + 15) / 16) ;
+			// 全保存語について直前の時刻とbyte位置から範囲が前進することを確かめる
 			for( const auto &token : c.tokens) {
+				// 窓内時刻と本文byte位置の逆順・重なり・範囲外を拒否する
 				if( token.startMs < previousEnd || token.endMs <= token.startMs || token.endMs > length ||
 				   token.textEnd <= previousByte || token.textEnd > c.text.size() || !token.canSplitAfter ||
 				   (token.textEnd < c.text.size() &&
@@ -1266,12 +1275,14 @@ void validateApiAudioRecord( const ApiAudioRecord &r, const Transcript *source)
 				previousEnd = token.endMs ;
 				previousByte = token.textEnd ;
 			}
+			// 語列が本文の末尾まで対応していない場合は全文の語時刻として受理しない
 			if( previousByte != c.text.size()) {
 				invalid() ;
 			}
 		}
 		// 話者付きの語にも、UTF-8境界・窓内時刻・前進と総件数を要求します
 		if( !c.speakerTokens.empty()) {
+			// 話者分離を要求した完全応答にだけ、上限内の話者付き語列を許す
 			if( !r.plan.geminiSpeakerDiarization || !c.complete ||
 			   c.speakerTokens.size() > K_MAXIMUM_ASR_TOKENS - tokenCount) {
 				invalid() ;
@@ -1574,6 +1585,7 @@ ApiAudioRecord decodeApiAudioRecord( std::string_view body)
 			}
 			// 時刻2値とPC内の話者IDを保存順で保持します
 			for( const auto &turn : reference) {
+				// 時刻二つと話者IDの三項を持たない参照区間を拒否する
 				if( !turn.is_array() || turn.size() != 3) {
 					invalid() ;
 				}
@@ -1920,6 +1932,7 @@ std::vector<TranscriptLine> assembleApiAudioTranscript( const ApiAudioRecord &r,
 				auto &segment = segments.back() ; // この窓だけの所有本文
 				segment.strictAttribution = true ;
 				segment.tokens = c.tokens ;
+				// 窓内語時刻を元録音の時刻へそろえてから表示用区間へ渡す
 				for( auto &token : segment.tokens) {
 					token.startMs += segment.startMs ;
 					token.endMs += segment.startMs ;

@@ -38,6 +38,7 @@
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1472の音声APIラベル背景を統一し定周期の再描画を抑制
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGeminiの話者タブに固定の自動方式を表示
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGeminiのクリアボイス設定を有効化
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  */
 
@@ -162,7 +163,6 @@ class SettingsWindow final {
 	 * @param[in] checkUpdates 保存済みの起動確認選好
 	 */
 	//------------------------------------------------------------------------------
-
 	void show( HWND owner, const EngineOptions &options, UiLanguage language,
 
 			  std::function<void( const EngineOptions &, UiLanguage)> apply,
@@ -245,7 +245,6 @@ class SettingsWindow final {
 	 * @brief 設定sessionを終了し、未適用secret/draftを破棄します
 	 */
 	//------------------------------------------------------------------------------
-
 	void close()
 
 	{
@@ -280,7 +279,6 @@ class SettingsWindow final {
 	 * @param[in] locked 操作固定
 	 */
 	//------------------------------------------------------------------------------
-
 	void lock( bool locked)
 
 	{
@@ -289,6 +287,7 @@ class SettingsWindow final {
 
 		// 方式や品質に依存する欄はconstrainとupdateApplyで最終状態だけを設定します
 
+		// 受付状態の変化を文字起こし・話者設定の四つの操作欄へ反映する
 		for( const int id : {IDC_ASR_MODEL, IDC_DIARIZE, IDC_SETTINGS_METHOD, IDC_SPEECH_FILTER}) {
 
 			EnableWindow( item( id), !locked && !localBusy_) ;
@@ -504,7 +503,6 @@ class SettingsWindow final {
 	 * @brief 同一registryの実在構成と言語/CPU制約をdraftへ適用します
 	 */
 	//------------------------------------------------------------------------------
-
 	void constrain()
 
 	{
@@ -584,7 +582,6 @@ class SettingsWindow final {
 	 * @brief resourceと適用済み値をcontrolsへ一回copyします
 	 */
 	//------------------------------------------------------------------------------
-
 	void populate()
 
 	{
@@ -825,7 +822,6 @@ class SettingsWindow final {
 	 * @brief 現tabのcontrolsだけを表示し、明示API初回表示を既存契約へ渡します
 	 */
 	//------------------------------------------------------------------------------
-
 	void selectTab()
 
 	{
@@ -901,10 +897,9 @@ class SettingsWindow final {
 
 	//------------------------------------------------------------------------------
 	/**
-	 * @brief API選択の同じtab内へ送信先/単価/共有キーを表示します
+	 * @brief 選択中の音声APIに応じてOpenAIの単価かGemini専用のキー欄を表示します
 	 */
 	//------------------------------------------------------------------------------
-
 	void audioMetadata()
 
 	{
@@ -934,6 +929,7 @@ class SettingsWindow final {
 
 		// API構成を明示表示した一sessionだけmetadata取得を許可します
 
+		// OpenAI音声APIをタブで初めて表示したときにモデル情報を取得する
 		if( !audioVisited_) {
 
 			audioVisited_ = true ;
@@ -1001,7 +997,6 @@ class SettingsWindow final {
 	 * @brief tab内容と下部Apply/Closeをclient内へ配置します
 	 */
 	//------------------------------------------------------------------------------
-
 	void layout()
 
 	{
@@ -1118,7 +1113,6 @@ class SettingsWindow final {
 	 *        例外は固定診断表示へ変換してcallback外へ出しません
 	 */
 	//------------------------------------------------------------------------------
-
 	static INT_PTR CALLBACK dialogProc( HWND window, UINT message, WPARAM wparam,
 
 									   LPARAM lparam) noexcept
@@ -1174,6 +1168,7 @@ class SettingsWindow final {
 
 				// 一般/ASR/話者のpage labelだけを共通描画に含めます
 
+				// 固定ラベルだけをタブと同じ背景で描画する
 				if( id == IDC_SETTINGS_UI_LABEL || id == IDC_SETTINGS_UPDATE_NOTE || id == IDC_MODEL_LABEL ||
 				   id == IDC_ASR_LABEL ||
 
@@ -1317,6 +1312,7 @@ class SettingsWindow final {
 
 					self->selectTab() ;
 
+					// Geminiキーのボタン押下だけを資格情報操作へ渡す
 				} else if( (id == IDC_GEMINI_REGISTER || id == IDC_GEMINI_ERASE) && HIWORD(wparam) == BN_CLICKED) {
 					self->submitGeminiKey( id == IDC_GEMINI_ERASE) ;
 				} else if( id == IDC_SETTINGS_APPLY) {
@@ -1406,6 +1402,7 @@ class SettingsWindow final {
 					   IDC_GEMINI_STATE}) {
 			showAudioControl( id, visible) ;
 		}
+		// Gemini設定外では非表示欄のキー状態を更新しない
 		if( !visible) {
 			return ;
 		}
@@ -1438,6 +1435,7 @@ class SettingsWindow final {
 	//------------------------------------------------------------------------------
 	void submitGeminiKey( bool erase)
 	{
+		// ダイアログが確定操作を受理できない間は要求を送らない
 		if( !opened_ || !geminiSubmit_ || !IsWindowEnabled( item( erase ? IDC_GEMINI_ERASE : IDC_GEMINI_REGISTER))) {
 			return ;
 		}
@@ -1445,6 +1443,7 @@ class SettingsWindow final {
 		request.geminiKey = true ;
 		request.action = erase ? ApiTextAction::ERASE_KEY : ApiTextAction::SET_KEY ;
 		request.persistKey = IsDlgButtonChecked( window_, IDC_GEMINI_PERSIST) == BST_CHECKED ;
+		// 登録・変更の場合だけ入力欄からキーを取得する
 		if( !erase) {
 			std::array<wchar_t, 2049> input{} ; // copyはworkerへ移譲するまでだけ
 			GetDlgItemTextW( window_, IDC_GEMINI_KEY, input.data(), static_cast<int>( input.size())) ;

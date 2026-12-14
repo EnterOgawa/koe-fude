@@ -20,6 +20,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGemini音声APIの出所を記録
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -88,6 +89,7 @@ LocalDiagnosticRecord localConfiguration( const EngineOptions &options) noexcept
 	// APIの要求IDをlocal weight用途へ偽装しない
 	if( options.asrModel == AsrModel::GEMINI_AUDIO) {
 		record.apiModel.model = ApiProvenanceModel::GEMINI_TRANSCRIBE_1 ;
+		// OpenAIの音声API選択をGeminiとは別の固定用途で記録する
 	} else if( options.asrModel == AsrModel::OPEN_AI_AUDIO) {
 		record.apiModel.model = ApiProvenanceModel::GPT_TRANSCRIBE ;
 	}

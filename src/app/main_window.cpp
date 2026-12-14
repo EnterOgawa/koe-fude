@@ -102,6 +102,7 @@
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGeminiの新規受付を自動話者分離に固定
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGeminiのクリアボイス設定と処理済み音声の送信確認を接続
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1479で同じダイアログから話者名を連続変更できるように更新
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  * @note UIはengineを所有せず、worker終了まで通知先Windowを維持します
  */
@@ -988,6 +989,7 @@ class MainWindow final {
 		const bool audioApi = gemini || options.asrModel == AsrModel::OPEN_AI_AUDIO ;
 		// キーApply途中や未準備のAPIを別設定/キーへ読み替えません
 		if( audioApi && !audioCredentialsReady( gemini)) {
+			// Geminiでは専用キーの登録状態に合わせて案内する
 			if( gemini) {
 				showMessage( geminiKeyOperation_ ? IDS_GEMINI_KEY_BUSY
 							: geminiKeyFailed_	? IDS_GEMINI_KEY_ERROR
@@ -1500,6 +1502,13 @@ class MainWindow final {
 			saves_.emplace( op, card.id) ;
 		}
 	}
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 選択時と同じ録音・本文を照合してから行メニューの操作を実行します
+	 * @param[in] id 選択した行メニューの操作ID。取消しは0
+	 * @param[in] target メニュー表示時の行と本文を識別する、呼出し中だけ借用する対象
+	 */
+	//------------------------------------------------------------------------------
 	void invokeRowAction( int id, const RowActionTarget &target)
 	{
 		const auto index = resolveRow( target) ; // 追跡中に消えた行/sourceを拒否
@@ -1611,12 +1620,14 @@ class MainWindow final {
 			//------------------------------------------------------------------------------
 			[this]( ApiTextCorrectionJobRequest operation)
 			{
+				// 終了中・履歴準備中・資格情報操作中は登録や削除を重ねない
 				if( closing_ || !historyReady_ || geminiKeyOperation_) {
 					throw OperationError( ErrorKind::SAVE_FAILED, ERROR_BUSY) ;
 				}
 				JobRequest job ; // 音声と本文のない資格情報操作
 				job.payload = std::move( operation) ;
 				geminiKeyOperation_ = controller_->submit( std::move( job)) ;
+				// workerが受理できなかった操作を登録済みとして扱わない
 				if( !geminiKeyOperation_) {
 					throw OperationError( ErrorKind::SAVE_FAILED, ERROR_BUSY) ;
 				}
@@ -2888,6 +2899,13 @@ class MainWindow final {
 		// active結果と明示保存を暗黙に捨てず、空の一覧には確認を出さない
 		if( !historyReady_ || closing_ || cards_.empty() || !saves_.empty() ||
 		   std::any_of( cards_.begin(), cards_.end(),
+					   //------------------------------------------------------------------------------
+					   /**
+					    * @brief 操作中または未保存の変更があるため削除できない行を判定します
+					    * @param[in] card 走査中だけ借用する履歴の一行
+					    * @return 時計・置換が未保存、処理中、または構造化結果の保存失敗があればtrue
+					    */
+					   //------------------------------------------------------------------------------
 					   []( const FileCard &card)
 					   {
 						   return card.recordingClockDirty || card.replacementsDirty || card.busy ||
@@ -7167,6 +7185,7 @@ class MainWindow final {
 			JobRequest job ;
 			job.payload = probe ;
 			geminiKeyOperation_ = controller_->submit( std::move( job)) ;
+			// 照会を受理した場合だけ処理中として追跡する
 			if( geminiKeyOperation_) {
 				geminiKeyChecked_ = true ;
 				nextOperationId_ = std::max( nextOperationId_, geminiKeyOperation_ + 1) ;
@@ -7182,13 +7201,16 @@ class MainWindow final {
 		for( const auto &event : controller_->takeEvents()) {
 			// 同じGoogle資格情報の操作結果だけを設定へ反映します
 			if( geminiKeyOperation_ && event.id == geminiKeyOperation_) {
+				// 途中通知では操作を解除せず、終端の結果だけを反映する
 				if( event.terminal) {
 					geminiKeyOperation_ = 0 ;
 					geminiKeyFailed_ = !event.succeeded ;
+					// 起動時の照会完了から保存状態とキーrevisionを同期する
 					if( event.succeeded && event.apiCatalog) {
 						geminiKeyReady_ = event.apiCatalog->keyReady ;
 						geminiKeyPersisted_ = event.apiCatalog->keyPersisted ;
 						geminiKeyRevision_ = event.apiCatalog->catalog.keyRevision ;
+						// 明示登録・削除の完了から保存状態とキーrevisionを同期する
 					} else if( event.succeeded && event.apiText) {
 						geminiKeyReady_ = event.apiText->keyReady ;
 						geminiKeyPersisted_ = event.apiText->keyPersisted ;

@@ -22,6 +22,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の元の時刻と話者の参照を持つ置換本文を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  * @note 所有投影をアプリの表示workerから使用します。実生成器は別interfaceで未採用です
  */
@@ -290,6 +291,18 @@ class ReadingViewSnapshot final {
 	 */
 	//------------------------------------------------------------------------------
 	ReadingViewSnapshot() = default ;
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 検証済みの元本文から、置換と表示版を反映した閲覧用snapshotを作ります
+	 * @param[in] source snapshotが共有所有する元の文字起こし結果。NULL不可
+	 * @param[in] key 呼出し中だけ借用する元履歴IDと本文の照合値
+	 * @param[in] formatted 整形版の共有所有値。未整形ならNULL可
+	 * @param[in] display 元本文と整形本文のどちらを優先するかを示す表示版
+	 * @param[in] replacements 呼出し中だけ借用する原文の置換規則。空なら置換なし
+	 * @return 表示行と、行が参照する元結果・整形結果を保持する所有snapshot
+	 * @throws OperationError 元結果・整形版の対応不一致、または行数・容量・Unicode違反
+	 */
+	//------------------------------------------------------------------------------
 	friend ReadingViewSnapshot makeReadingView( std::shared_ptr<const Transcript> source, const ReadingSourceKey &key,
 											   std::shared_ptr<const FormattedTranscript> formatted,
 											   ReadingDisplay							  display,

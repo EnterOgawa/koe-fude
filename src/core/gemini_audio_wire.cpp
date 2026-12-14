@@ -14,6 +14,7 @@
  * VerNo. author        update      comment
  * 1.3.0  Shunji Ogawa  2026/12/14  新規作成
  * 1.3.0  Shunji Ogawa  2026/12/14  ADR1473の話者要求と検証済みの語別話者を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -64,6 +65,7 @@ struct GeminiWord {
 //------------------------------------------------------------------------------
 /**
  * @brief 不正な音声や応答を自由文のない検証エラーとして拒否します
+ * @throws OperationError INVALID_INPUTとERROR_INVALID_DATAで処理を打ち切ります
  */
 //------------------------------------------------------------------------------
 [[noreturn]] void invalid()
@@ -90,7 +92,9 @@ struct GeminiWord {
 /**
  * @brief 応答の全fieldを容量・深さ・イベント数で制限し、重複keyと後続データを拒否します
  * @param[in] body 呼出し中だけ借用するUTF-8のHTTP本文
- * @return 全体を検証した所有JSON。異常時は例外とし呼出し側で数値診断へ変換します
+ * @return 全fieldを検証した所有JSON
+ * @throws OperationError 入力長・深さ・イベント数の上限違反、NULまたは重複key
+ * @throws nlohmann::json::parse_error UTF-8またはJSON構文が不正な場合
  */
 //------------------------------------------------------------------------------
 [[nodiscard]] Json readResponse( std::string_view body)
@@ -144,7 +148,7 @@ struct GeminiWord {
 /**
  * @brief 秒単位の非負のREST Durationを小数9桁まで整数演算で読みます
  * @param[in] word 同期借用するword_info注釈
- * @param[in] field 開始または終了の固定key。NULL不可
+ * @param[in] field 開始または終了の借用key。NULL不可、NUL終端
  * @return 窓始端基準のns。省略・不正形式・整数部4桁以上は空です
  */
 //------------------------------------------------------------------------------
@@ -157,7 +161,7 @@ struct GeminiWord {
 	}
 	std::string raw ; // 単位を含む元の文字列
 	it->get_to( raw) ;
-	// 600秒の窓内にあり得る最長表現までに限ります
+	// 窓長の照合に使う秒表記の最大長に限り、末尾の単位sを要求する
 	if( raw.size() > 14 || !raw.ends_with( 's')) {
 		return std::nullopt ;
 	}
@@ -216,7 +220,7 @@ struct GeminiWord {
 /**
  * @brief 原文との逐次照合で確定したUTF-8 byte位置を任意の注釈indexと照合します
  * @param[in] word 同期借用するword_info注釈
- * @param[in] field 半開範囲の開始または終了を示す固定key。NULL不可
+ * @param[in] field 半開範囲の開始または終了を示す借用key。NULL不可、NUL終端
  * @param[in] expected 当該text先頭基準で照合したbyte位置
  * @return 省略または非負整数として完全一致した場合だけtrue
  */
@@ -257,8 +261,8 @@ struct GeminiWord {
  * @param[in] textOffset 窓の連結原文で当該textが始まるbyte位置
  * @param[in] windowNs 実際に送信した窓の長さ（ns）
  * @param[in] speakerDiarization Googleの話者分離を要求した場合だけtrue
- * @param[in,out] words 窓内の語列。部分対応のときも本文位置の確かな話者を競合検査用に残します
- * @return 全文と全語の時刻を照合できればtrue。語同士の重複と逆順は窓全体で別途検証します
+ * @param[in,out] words 窓内の語列。falseでも本文位置の確かな話者を競合検査用に追記することがあります
+ * @return 全文と全語の時刻が対応すればtrue。空白・約物だけなら注釈なしでもtrue
  */
 //------------------------------------------------------------------------------
 [[nodiscard]] bool appendWords( const Json &part, std::string_view text, std::size_t textOffset, std::uint64_t windowNs,
@@ -353,7 +357,7 @@ struct GeminiWord {
  * @param[in,out] words 原文順の検証用語列。後続語と競合する話者を未確定へ変更します
  * @param[in] windowNs 実送信した窓の長さ（ns）
  * @param[in] aligned 全要素で全語の本文と時刻を照合できた場合にtrue
- * @param[in,out] result 連結済みの原文。全語対応時の語列と、確定した語だけの話者列を格納します
+ * @param[in,out] result 連結済み原文を持つ結果。本文を保持し、全語対応時のtokensと確定したspeakerTokensを格納します
  */
 //------------------------------------------------------------------------------
 void finishWords( std::vector<GeminiWord> &words, std::uint64_t windowNs, bool aligned, ApiAudioChunkResult &result)
@@ -457,7 +461,7 @@ void finishWords( std::vector<GeminiWord> &words, std::uint64_t windowNs, bool a
 		invalid() ;
 	}
 	finishWords( words, windowNs, aligned, result) ;
-	// モデル未通知の場合は要求IDで補完しません
+	// 応答が通知したモデルだけを固定IDと照合し、未知の通知を区別する
 	if( root.contains( "model")) {
 		result.modelReport = root.at( "model") == std::string( K_GEMINI_AUDIO_MODEL) ? ApiAudioModelReport::VERIFIED
 																				   : ApiAudioModelReport::UNVERIFIED ;
@@ -532,10 +536,12 @@ std::string makeGeminiAudioBody( std::string_view wav, bool speakerDiarization)
 /**
  * @brief Geminiの完了応答から原文、窓全体の語時刻、要求時の語別話者を独立に取り出します
  * @param[in] response 呼出し中だけ借用する一窓のHTTP終端とUTF-8応答本文
- * @param[in] sentSamples 当窓に実際に含めた16kHz monoのsample数
+ * @param[in] sentSamples 当窓で送信した16kHz monoのsample数。有効範囲は1 sampleから600秒分
  * @param[in] speakerDiarization 送信時にGoogleの話者分離を指定した窓だけtrue
- * @return 所有する原文と全語対応時の語列。話者は窓内ms・UTF-8半開byte範囲を検証した語だけを返します
- * 通信失敗・未完了・本文不正では本文と語情報を返さず、送信試行の有無と数値診断を保持します
+ * @return 完了時はcomplete=trueと所有UTF-8原文を返します。明示的な空本文も有効です
+ * 全語の対応が確定したときは窓内msの語時刻を、話者分離要求時は確定語の話者とUTF-8半開byte範囲も返します
+ * 失敗時はcomplete=falseで本文と語列は空です。HTTP status、元通信または固定検証codeを保持し、
+ * 課金状態は送信試行済みならOUTCOME_UNKNOWN、未試行ならNOT_SENTです
  */
 //------------------------------------------------------------------------------
 ApiAudioChunkResult parseGeminiAudioResponse( const ApiAudioHttpResponse &response, std::uint64_t sentSamples,
@@ -567,7 +573,7 @@ ApiAudioChunkResult parseGeminiAudioResponse( const ApiAudioHttpResponse &respon
 /**
  * @brief Geminiの逐次照合で許す空白と約物だけの範囲かを確認します
  * @param[in] text 表示に使うUTF-8本文の借用範囲
- * @return 範囲全体が空または区切りならtrue
+ * @return 範囲全体が空または区切りならtrue、それ以外はfalse
  */
 //------------------------------------------------------------------------------
 bool isGeminiTextSeparator( std::string_view text) noexcept

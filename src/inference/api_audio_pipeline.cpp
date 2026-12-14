@@ -25,6 +25,7 @@
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1473の自動話者分離を送信計画と毎窓の処理へ接続
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGeminiの新規処理で参照話者を自動推定
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGeminiへクリアボイスを適用し再開時に一致を検証
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -437,6 +438,7 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 					price->price.microPerMinute = K_GEMINI_PRICE_MICRO_PER_MIN ;
 					price->metadata.fetched = 1797206400 ; // 2026-12-14 UTC、公開価格を確認した日
 				} else if( !gemini) {
+					// OpenAIの価格snapshotを使えない場合は送信前にモデルと単価を取得する
 					if( !apiAudioPriceSnapshot( catalog, key != nullptr)) {
 						ApiCatalogJobRequest refresh ; // 本文/pathなしの明示操作内metadata
 						refresh.operationId = request.operationId ;
@@ -511,14 +513,17 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 						attempted += w.end - w.begin ;
 					}
 					record->intent.reset() ;
+					// Geminiの全語時刻がある完全応答で、末尾の認識範囲を発話検出と照合する
 					if( gemini && chunk.complete && request.options.speechFilter && !chunk.tokens.empty()) {
 						const auto	  last = w.begin + static_cast<std::uint64_t>( chunk.tokens.back().endMs) * 16 ;
 						const auto	  after = last + 5ULL * K_SAMPLE_RATE ; // 句末の間と検出のズレを許す
 						std::uint64_t untranscribed = 0 ; // 末尾でVADが検出した発話sample
 						std::uint64_t counted = after ; // VADの重複を除いた終端
+						// VADの全区間を調べ、語時刻の末尾と窓終端の間だけを数える
 						for( const auto &range : speech) {
 							const auto begin = std::max( range.begin, counted) ;
 							const auto end = std::min( range.end, w.end) ;
+							// 末尾に検査対象の音声があるときだけ、発話が残っていないか調べる
 							if( end > begin) {
 								untranscribed += end - begin ;
 								counted = end ;
@@ -555,6 +560,7 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 								record->plan.geminiSpeakerDiarization ? &updated->speakerTurns : nullptr) ;
 							// 表示に採用された録音内番号だけを話者数へ反映します
 							if( record->plan.geminiSpeakerDiarization) {
+								// 確定した各区間の0始まり話者番号から最大の1始まり番号を求める
 								for( const auto &turn : updated->speakerTurns) {
 									updated->speakerCount = std::max( updated->speakerCount, turn.speaker + 1) ;
 								}

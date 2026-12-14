@@ -12,6 +12,7 @@
  * <pre>
  * VerNo.  author        update      comment
  * 1.3.0   Shunji Ogawa  2026/12/14  新規作成
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -43,8 +44,8 @@ using TranscriptReplacements = std::vector<TranscriptReplacement> ; // 利用者
 //------------------------------------------------------------------------------
 /**
  * @brief 規則の長さ、Unicode、改行禁止、変更の有無を検証します
- * @param[in] rule 署名や話者名を含めない検索文字列と置換文字列
- * @return 異なる非空の単一行の組ならtrue。変換失敗ならfalse
+ * @param[in] rule 呼出し中に借用するUTF-8の検索文字列と置換文字列
+ * @return 各文字列が1～1024byteの有効なUTF-8で、NULと改行文字を含まず互いに異なればtrue、それ以外はfalse
  */
 //------------------------------------------------------------------------------
 [[nodiscard]] bool		  validTranscriptReplacement( const TranscriptReplacement &rule) noexcept ;
@@ -52,10 +53,10 @@ using TranscriptReplacements = std::vector<TranscriptReplacement> ; // 利用者
 //------------------------------------------------------------------------------
 /**
  * @brief 一つの本文に登録順で完全一致置換を適用します
- * @param[in] text 一発言または表示時の一話者本文のUTF-8
- * @param[in] rules 適用順の検証済み規則。空なら本文を複製します
- * @return 置換後のUTF-8。挿入した字を同じ規則で再検索しません
- * @throws OperationError 本文上限を超過した場合
+ * @param[in] text 呼出し中に借用する一発言または一話者分のUTF-8本文
+ * @param[in] rules 呼出し中に借用する適用順の検証済み規則
+ * @return byte単位の非重複一致を置換した所有UTF-8。規則が空または一致がなければ同じ本文を返します
+ * @throws OperationError 一致箇所を置換した本文が8MiBを超える場合
  */
 //------------------------------------------------------------------------------
 [[nodiscard]] std::string applyTranscriptReplacements( std::string_view						 text,
@@ -64,10 +65,10 @@ using TranscriptReplacements = std::vector<TranscriptReplacement> ; // 利用者
 //------------------------------------------------------------------------------
 /**
  * @brief 既存規則を適用した原文で最終規則の一致数と全体の出力量を検証します
- * @param[in] source 時刻と話者を持つ不変の認識結果
- * @param[in] rules 新しい最終規則を含む検証済み規則。空なら一致なし
- * @return 最後の規則による非重複の置換件数。発言の境界をまたぎません
- * @throws OperationError 規則数または全本文の上限を超過した場合
+ * @param[in] source 呼出し中に借用する時刻・話者付きの不変の認識結果
+ * @param[in] rules 呼出し中に借用する、件数を数える最終規則を含む検証済み規則
+ * @return 最終規則の発言ごとの非重複一致数。規則が空または一致がなければ0
+ * @throws OperationError 規則数が32件を超えるか、置換後のUTF-8本文合計が8MiBを超える場合
  */
 //------------------------------------------------------------------------------
 [[nodiscard]] std::size_t countTranscriptReplacement( const Transcript					   &source,

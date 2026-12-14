@@ -11,6 +11,7 @@
  * @par 更新履歴
  * <pre>
  * 1.3.0 Shunji Ogawa 2026/12/14 新規作成
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -29,7 +30,7 @@
 
 namespace koefude {
 namespace {
-constexpr int		   K_SPEAKERS_PER_WINDOW = 8 ; // Googleに要求する一窓の話者上限
+constexpr int		   K_SPEAKERS_PER_WINDOW = 8 ; // Google応答で受理する窓内話者番号の個数
 constexpr std::int64_t K_REFERENCE_MIN_MS = 750 ; // 同じ話者と照合するための最小共有時間
 constexpr std::int64_t K_CONTIGUOUS_GAP_MS = 500 ; // 同じ話者でも長い無音は別の表示行へ分ける
 using GoogleSpeakers = std::array<int, K_SPEAKERS_PER_WINDOW> ; // 0は未確定、その他は録音内番号
@@ -38,8 +39,8 @@ using SpeakerTime = std::array<std::int64_t, K_SPEAKERS_PER_WINDOW> ; // 窓内�
 //------------------------------------------------------------------------------
 /**
  * @brief PC内の推定から一人だけが有効な時間範囲を求めます
- * @param[in] turns 検証済みの録音全体の話者推定区間
- * @return 時刻順で重複しない単独発話範囲。重なりや無音は含みません
+ * @param[in] turns 呼出し中に借用する録音基準msの検証済み半開区間
+ * @return 話者が一人だけ活動する録音基準msの所有半開区間。別話者の重なりと無音は除きます
  */
 //------------------------------------------------------------------------------
 std::vector<SpeakerTurn> singleSpeakerRanges( std::span<const SpeakerTurn> turns)
@@ -84,12 +85,12 @@ std::vector<SpeakerTurn> singleSpeakerRanges( std::span<const SpeakerTurn> turns
 //------------------------------------------------------------------------------
 /**
  * @brief 窓のGoogle話者を、先行窓で対応を確認した録音内番号に照合します
- * @param[in] words 窓内時刻と本文範囲を検証したGoogle話者付きの語
+ * @param[in] words 借用する、窓内msとUTF-8範囲を検証済みの語列。Google話者IDは0～7
  * @param[in] base 窓の元録音での開始時刻（ms）
- * @param[in] reference PC内の単独話者区間。時刻順かつ非重複
+ * @param[in] reference 借用する録音基準msの単独話者区間。時刻順かつ非重複
  * @param[in,out] owners PC内話者IDと録音内のGoogle話者番号の対応。競合済みは0
- * @param[in,out] next 最初の有効な窓で発行する次の1始まり話者番号
- * @return Googleの窓内話者ごとの録音内番号。対応が不足・競合する場合は0
+ * @param[in,out] next 最初の有効窓で初出順に割り当てる次の1始まり話者番号。割当てごとに加算
+ * @return Google窓内話者ごとの録音内番号。初窓以降はPC内参照との共有時間で照合し、未確定は0
  */
 //------------------------------------------------------------------------------
 GoogleSpeakers matchSpeakers( std::span<const ApiAudioSpeakerToken> words, std::int64_t base,
@@ -102,7 +103,7 @@ GoogleSpeakers matchSpeakers( std::span<const ApiAudioSpeakerToken> words, std::
 		/**
 		 * @brief 窓より前に終わったPC内参照を検索で飛ばします
 		 * @param[in] turn PC内の単独発話
-		 * @return 窓の始端と重ならなければtrue
+		 * @return 発言区間の終端が窓の開始時刻以前ならtrue、それ以外はfalse
 		 */
 		//------------------------------------------------------------------------------
 		[base]( const SpeakerTurn &turn)
@@ -201,8 +202,8 @@ GoogleSpeakers matchSpeakers( std::span<const ApiAudioSpeakerToken> words, std::
 //------------------------------------------------------------------------------
 /**
  * @brief 全文の語時刻がある窓の表示用範囲に、一致を確認できた話者だけを重ねます
- * @param[in] chunk 窓の完全語時刻と話者付き語の検証済み応答
- * @return 全文を覆う語の時刻と範囲。話者を確認できない語の番号は-1
+ * @param[in] chunk 呼出し中に借用する、窓の語時刻と話者付き語を持つ検証済み応答
+ * @return 窓内msとUTF-8半開byte範囲を持つ所有語列。話者は窓内IDまたは-1、全語時刻がなければ空
  */
 //------------------------------------------------------------------------------
 std::vector<ApiAudioSpeakerToken> timedText( const ApiAudioChunkResult &chunk)
@@ -230,10 +231,11 @@ std::vector<ApiAudioSpeakerToken> timedText( const ApiAudioChunkResult &chunk)
 //------------------------------------------------------------------------------
 /**
  * @brief Google話者付き応答を元本文を保持した録音全体の表示行に変換します
- * @param[in] record 検証済みのGoogle話者分離計画、参照、完全応答prefix
- * @param[out] nativeTurns NULL以外なら照合が成立した話者の表示区間へ置き換えます
- * @return 元順のUTF-8本文を含む行。番号を照合できない範囲の話者は空です
- * @throws OperationError 表示行が有限上限を超えた場合
+ * @param[in] record 呼出し中だけ借用する検証済みのGemini話者分離計画、PC内参照、完全応答prefix
+ * @param[out] nativeTurns NULL可。呼出し元所有の区間を録音内ms・0始まりIDの確定区間へ置き換えます
+ * 確定区間がなければ空になり、行上限で拒否したときは呼出し前の値を保ちます
+ * @return 元順のUTF-8本文と録音内msを持つ所有表示行。確定話者は1始まり、未確定行は話者欄が空です
+ * @throws OperationError 表示行の上限を超えた場合
  */
 //------------------------------------------------------------------------------
 std::vector<TranscriptLine> assembleGeminiSpeakerTranscript( const ApiAudioRecord	 &record,
@@ -259,11 +261,12 @@ std::vector<TranscriptLine> assembleGeminiSpeakerTranscript( const ApiAudioRecor
 		const auto			   append =
 			//------------------------------------------------------------------------------
 			/**
-			 * @brief 語または未確定部分を元順に追加し、隣接する同じ話者をまとめます
-			 * @param[in] part 追加する元本文のUTF-8範囲。空は無視
+			 * @brief 語や未確定部分を元順に追加し、同じ窓・話者で間隔が500ms以内なら一行にまとめます
+			 * @param[in] part 借用する元本文のUTF-8範囲。空は無視し、表示行へ複製します
 			 * @param[in] beginMs 元録音での開始時刻（ms）
 			 * @param[in] endMs 元録音での終了時刻（ms）
 			 * @param[in] number 1始まり話者番号、0は未確定
+			 * @throws OperationError 新規表示行の追加が行数上限を超える場合
 			 */
 			//------------------------------------------------------------------------------
 			[&]( std::string_view part, std::int64_t beginMs, std::int64_t endMs, int number)
@@ -298,7 +301,8 @@ std::vector<TranscriptLine> assembleGeminiSpeakerTranscript( const ApiAudioRecor
 		// 検証済みの語と語の間にある本文も、読み飛ばさず元順に追加します
 		for( const auto &word : ranges) {
 			const auto gap = text.substr( cursor, word.textBegin - cursor) ; // 話者付きの語より前の元本文
-			const auto number = word.speaker < 0 ? 0 : numbers[static_cast<std::size_t>( word.speaker)] ;
+			const auto number =
+				word.speaker < 0 ? 0 : numbers[static_cast<std::size_t>( word.speaker)] ; // 録音内番号、0は未確定
 			// 区切りだけなら現在の行か最初の語に含め、欠落した本文は未確定で残します
 			if( isGeminiTextSeparator( gap)) {
 				// 最初の語より前に区切りだけがあれば、その語とまとめます
@@ -316,7 +320,7 @@ std::vector<TranscriptLine> assembleGeminiSpeakerTranscript( const ApiAudioRecor
 			previous = base + word.endMs ;
 		}
 		const auto trailing = text.substr( cursor) ; // 末尾の元本文
-		// 末尾に有効な語がなければ本文全体を未確定のまま表示します
+		// 末尾が区切りだけなら最後の表示行に付け、本文であれば未確定で残す
 		if( lines.size() > firstLine && isGeminiTextSeparator( trailing)) {
 			lines.back().text += trailing ;
 		} else {

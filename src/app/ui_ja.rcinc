@@ -1,43 +1,46 @@
 //------------------------------------------------------------------------------
 /**
+ * Copyright (c) 2026 Shunji Ogawa.
+ * SPDX-License-Identifier: MIT
+ *
  * @file ui_ja.rcinc
- * @brief 言語別のUI文字列と標準menuを定義します。
+ * @brief 言語別のUI文字列と標準menuを定義します
  * @version 1.3.0
  * @date 2026/09/09
  * @author Shunji Ogawa
- * @copyright Copyright (c) 2026 Shunji Ogawa. MIT License.
  * @par 更新履歴
  * <pre>
- * 1.0.0 Shunji Ogawa 2026/11/10 ADR1385のWhisper表示を中立化。
- * 1.0.0 Shunji Ogawa 2026/11/10 ADR1382の案内fontをMS ゴシックへ統一。
- * 1.0.0 Shunji Ogawa 2026/11/10 ADR1380の短い状態と一回の詳細通知を追加。
- * 1.0.0 Shunji Ogawa 2026/11/10 ADR1378の明示更新境界を追加。
- * 0.1.0 Shunji Ogawa 2026/11/10 ADR1375の適用済み選好の保存と復元を追加。
- * 0.1.0 Shunji Ogawa 2026/11/10 ADR1370の文脈分割と明示途中再開を接続。
- * 0.1.0 Shunji Ogawa 2026/11/09 ADR1367のGPU優先/CPU自動表示を明確化。
- * 0.1.0 Shunji Ogawa 2026/11/09 ADR1360の話者区切り検証案内を追加。
- * 0.1.0 Shunji Ogawa 2026/11/09 ADR1354の縦一覧と統合設定menuへ変更。
- * 0.1.0 Shunji Ogawa 2026/10/04 保存済み整形の表示選択と版/件数/字幕案内を追加。
- * 0.1.0 Shunji Ogawa 2026/10/02 WAVの画面接続・入力説明と検証を追加。
- * 0.1.0 Shunji Ogawa 2026/10/02 MP3の対応範囲と入力案内を追加。
- * 0.1.0 Shunji Ogawa 2026/10/02 native FLACの対応範囲と入力案内を追加。
- * 0.1.0 Shunji Ogawa 2026/10/02 M4A内ALACの対応属性と範囲外案内を追加。
- * 0.1.0 Shunji Ogawa 2026/10/02 HE-AACの対応属性と編集情報等の非対応範囲を案内。
- * 0.1.0 Shunji Ogawa 2026/09/11 複数候補の理由と時間範囲を日本語で表示。
- * 0.1.0 Shunji Ogawa 2026/09/09 初期デスクトップresourceを追加。
- * 0.1.0 Shunji Ogawa 2026/09/09 品質優先modelと無音除外の選択を表示。
- * 0.1.0 Shunji Ogawa 2026/09/09 常設品質欄と同梱modelの案内へ変更。
- * 0.1.0 Shunji Ogawa 2026/09/09 モデル系統とモデル別品質の選択を表示。
- * 0.1.0 Shunji Ogawa 2026/09/09 表示言語と話者フィルターを追加。
- * 0.1.0 Shunji Ogawa 2026/09/09 履歴の右クリックから再実行する操作を追加。
- * 0.1.0 Shunji Ogawa 2026/09/09 音声長と実測処理時間の表示を追加。
- * 0.1.0 Shunji Ogawa 2026/09/10 永続履歴の管理と保存状態の表示を追加。
- * 0.1.0 Shunji Ogawa 2026/09/10 長時間処理と一時領域の失敗案内を追加。
- * 0.1.0 Shunji Ogawa 2026/09/10 採用した日本語CTCの推奨表示と一つのCPU構成を追加。
- * 0.1.0 Shunji Ogawa 2026/09/11 CTCの品質優先FP32、軽量INT8、CUDAとCPU再試行を表示。
- * 0.1.0 Shunji Ogawa 2026/09/13 不足モデルの明示取得と準備状態を日本語で表示。
- * 0.1.0 Shunji Ogawa 2026/09/27 設定欄のアクセシビリティ目的名を追加。
- * 0.1.0 Shunji Ogawa 2026/11/09 ADR1368の明示音声APIと従来経路の境界を接続。
+ * VerNo.  author        update      comment
+ * 0.1.0 Shunji Ogawa 2026/09/09 新規作成（初期デスクトップresourceを追加）
+ * 0.1.0 Shunji Ogawa 2026/09/09 品質優先modelと無音除外の選択を表示
+ * 0.1.0 Shunji Ogawa 2026/09/09 常設品質欄と同梱modelの案内へ変更
+ * 0.1.0 Shunji Ogawa 2026/09/09 モデル系統とモデル別品質の選択を表示
+ * 0.1.0 Shunji Ogawa 2026/09/09 表示言語と話者フィルターを追加
+ * 0.1.0 Shunji Ogawa 2026/09/09 履歴の右クリックから再実行する操作を追加
+ * 0.1.0 Shunji Ogawa 2026/09/09 音声長と実測処理時間の表示を追加
+ * 0.1.0 Shunji Ogawa 2026/09/10 永続履歴の管理と保存状態の表示を追加
+ * 0.1.0 Shunji Ogawa 2026/09/10 長時間処理と一時領域の失敗案内を追加
+ * 0.1.0 Shunji Ogawa 2026/09/10 採用した日本語CTCの推奨表示と一つのCPU構成を追加
+ * 0.1.0 Shunji Ogawa 2026/09/11 複数候補の理由と時間範囲を日本語で表示
+ * 0.1.0 Shunji Ogawa 2026/09/11 CTCの品質優先FP32、軽量INT8、CUDAとCPU再試行を表示
+ * 0.1.0 Shunji Ogawa 2026/09/13 不足モデルの明示取得と準備状態を日本語で表示
+ * 0.1.0 Shunji Ogawa 2026/09/27 設定欄のアクセシビリティ目的名を追加
+ * 0.1.0 Shunji Ogawa 2026/10/02 HE-AACの対応属性と編集情報等の非対応範囲を案内
+ * 0.1.0 Shunji Ogawa 2026/10/02 M4A内ALACの対応属性と範囲外案内を追加
+ * 0.1.0 Shunji Ogawa 2026/10/02 native FLACの対応範囲と入力案内を追加
+ * 0.1.0 Shunji Ogawa 2026/10/02 MP3の対応範囲と入力案内を追加
+ * 0.1.0 Shunji Ogawa 2026/10/02 WAVの画面接続・入力説明と検証を追加
+ * 0.1.0 Shunji Ogawa 2026/10/04 保存済み整形の表示選択と版/件数/字幕案内を追加
+ * 0.1.0 Shunji Ogawa 2026/11/09 ADR1354の縦一覧と統合設定menuへ変更
+ * 0.1.0 Shunji Ogawa 2026/11/09 ADR1360の話者区切り検証案内を追加
+ * 0.1.0 Shunji Ogawa 2026/11/09 ADR1367のGPU優先/CPU自動表示を明確化
+ * 0.1.0 Shunji Ogawa 2026/11/09 ADR1368の明示音声APIと従来経路の境界を接続
+ * 0.1.0 Shunji Ogawa 2026/11/10 ADR1370の文脈分割と明示途中再開を接続
+ * 0.1.0 Shunji Ogawa 2026/11/10 ADR1375の適用済み選好の保存と復元を追加
+ * 1.0.0 Shunji Ogawa 2026/11/10 ADR1378の明示更新境界を追加
+ * 1.0.0 Shunji Ogawa 2026/11/10 ADR1380の短い状態と一回の詳細通知を追加
+ * 1.0.0 Shunji Ogawa 2026/11/10 ADR1382の案内fontをMS ゴシックへ統一
+ * 1.0.0 Shunji Ogawa 2026/11/10 ADR1385のWhisper表示を中立化
  * 1.0.0 Shunji Ogawa 2026/11/17 ADR1447の任意録音開始時刻と連続話者見出しを接続
  * 1.1.0 Shunji Ogawa 2026/11/17 ADR1448の録音開始時刻対応版1.1.0へ版を整合
  * 1.1.1 Shunji Ogawa 2026/11/17 ADR1449の未対応履歴を保護した更新案内を追加
@@ -56,6 +59,7 @@
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の原文置換の操作と案内を追加
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGeminiの自動話者分離の説明を更新
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGeminiで処理済み音声を送る場合の案内を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -289,7 +293,7 @@ BEGIN
     IDS_INPUT_TIMELINE "音声の時刻や長さに不整合があります。対応形式で保存し直して追加してください。途中までの音声は結果として保存していません。"
 END
 
-// 保存済み結果の表示選択。生成操作ではありません。
+// 保存済み結果の表示版を選び、生成処理を開始しない
 STRINGTABLE
 BEGIN
     IDS_READING_LABEL "本文表示"

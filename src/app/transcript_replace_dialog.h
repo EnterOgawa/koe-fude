@@ -12,6 +12,7 @@
  * <pre>
  * VerNo.  author        update      comment
  * 1.3.0   Shunji Ogawa  2026/12/14  新規作成
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -43,10 +44,11 @@ struct TranscriptReplacementDialog {
  * @brief 完了済み原文の文字置換と直前の置換の取消しを受け付けます
  * @param[in] window このダイアログの通知中に有効なHWND
  * @param[in] message Win32通知種別
- * @param[in] wparam コマンド時のcontrol ID
- * @param[in] lparam 初期化時だけ呼出し元の編集状態への借用pointer
- * @return 処理した通知はTRUE、既定処理に委ねる通知はFALSE
- * @note 検証や件数確認に失敗した場合は履歴へ反映しません
+ * @param[in] wparam WM_INITDIALOGでは初期focus候補HWND、WM_COMMANDでは下位wordが操作ID
+ * @param[in] lparam WM_INITDIALOGで非nullの編集状態を渡します。DWLP_USERの借用はmodal終了まで有効
+ * @return 処理済みはTRUE、未処理はFALSE。初期化時のTRUEは既定の初期focusを許可します
+ * @note EndDialogの結果は置換・取消しを承認した場合IDOK、閉じる場合IDCANCEL、例外時IDABORT
+ * 履歴の適用と保存は呼出し元が行います
  */
 //------------------------------------------------------------------------------
 inline INT_PTR CALLBACK transcriptReplacementProc( HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept
@@ -60,7 +62,7 @@ inline INT_PTR CALLBACK transcriptReplacementProc( HWND window, UINT message, WP
 			SetWindowLongPtrW( window, DWLP_USER, reinterpret_cast<LONG_PTR>( state)) ;
 			EnableWindow( GetDlgItem( window, IDC_TRANSCRIPT_REPLACE_UNDO), !state->rules.empty()) ;
 			EnableWindow( GetDlgItem( window, IDOK), state->rules.size() < K_MAXIMUM_TRANSCRIPT_REPLACEMENTS) ;
-			// UTF-8確定時の上限とは別に各入力欄のUTF-16文字数を制限する
+			// UTF-8確定時の上限とは別に各入力欄のUTF-16 code unit数を制限する
 			for( const int id : {IDC_TRANSCRIPT_REPLACE_FROM, IDC_TRANSCRIPT_REPLACE_TO}) {
 				SendDlgItemMessageW( window, id, EM_SETLIMITTEXT, K_MAXIMUM_REPLACEMENT_BYTES, 0) ;
 			}
@@ -71,7 +73,7 @@ inline INT_PTR CALLBACK transcriptReplacementProc( HWND window, UINT message, WP
 			EndDialog( window, IDCANCEL) ;
 			return TRUE ;
 		}
-		// Enterやボタン操作だけを現在の同期状態へ適用する
+		// 編集状態がない通知とWM_COMMAND以外は既定処理へ委ねる
 		if( message != WM_COMMAND || !state) {
 			return FALSE ;
 		}
@@ -104,7 +106,7 @@ inline INT_PTR CALLBACK transcriptReplacementProc( HWND window, UINT message, WP
 		}
 		auto proposed = state->rules ; // 件数確認中は元の規則を保持する
 		proposed.push_back( std::move( rule)) ;
-		const auto count = countTranscriptReplacement( *state->source, proposed) ; // 元発言本文の一致数
+		const auto count = countTranscriptReplacement( *state->source, proposed) ; // 既存規則適用後の一致数
 		// 一致しない場合は記録を増やさず再入力できるようにする
 		if( count == 0) {
 			MessageBoxW( window, resource( IDS_TRANSCRIPT_REPLACE_NO_MATCH).c_str(), title.c_str(),

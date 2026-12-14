@@ -25,6 +25,7 @@
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1473のGoogle話者付きの語と再開条件を定義
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477の新規計画と旧計画の役割を整理
  * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGeminiの処理後PCM照合値を送信計画へ追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 関数の契約と分岐の説明を規約に合わせて整備
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -676,9 +677,11 @@ void											 syncApiAudioAttempt( ApiAudioRecord &record) ;
 //------------------------------------------------------------------------------
 /**
  * @brief Geminiの窓内話者と録音全体のPC内推定を照合して表示行を作ります
- * @param[in] record 同じ録音の検証済み計画と応答prefix
- * @param[out] nativeTurns NULL以外なら採用した話者区間で置き換えます
- * @return 完全応答の元本文を一度ずつ保持し、窓をまたぐ話者番号を照合した表示行
+ * @param[in] record 呼出し中だけ借用する検証済みのGemini話者分離計画、PC内参照、完全応答prefix
+ * @param[out] nativeTurns NULL可。呼出し元所有の区間を録音内ms・0始まりIDの確定区間へ置き換えます
+ * 確定区間がなければ空になり、行上限で拒否したときは呼出し前の値を保ちます
+ * @return 元順のUTF-8本文と録音内msを持つ所有表示行。確定話者は1始まり、未確定行は話者欄が空です
+ * @throws OperationError 表示行の上限を超えた場合
  */
 //------------------------------------------------------------------------------
 [[nodiscard]] std::vector<TranscriptLine>			  assembleGeminiSpeakerTranscript( const ApiAudioRecord	   &record,
