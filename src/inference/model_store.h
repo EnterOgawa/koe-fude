@@ -5,7 +5,7 @@
  *
  * @file model_store.h
  * @brief 固定モデルの定義と検証中のfile所有権を宣言します
- * @version 1.2.0
+ * @version 1.3.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -33,6 +33,7 @@
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1451のNemotron 3の固定モデル用途を追加
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463のMossFormer2の試用用途を固定registryへ追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGemini音声engineを識別
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -96,7 +97,9 @@ enum class AsrEngine {
 	/// sherpa-onnxのCUDA/CPU CTC経路
 	PARAKEET_CTC,
 	/// 固定OpenAI音声API。local ASRでは実行しません
-	OPEN_AI_TRANSCRIPTIONS
+	OPEN_AI_TRANSCRIPTIONS,
+	/// 固定Gemini Interactions API
+	GEMINI_TRANSCRIPTIONS
 } ;
 
 /** @brief build時にmodels.lock.jsonから生成する不変metadataです */

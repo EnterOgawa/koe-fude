@@ -5,7 +5,7 @@
  *
  * @file reading_view.h
  * @brief 原文に対応する整形結果を検証し、行対応を保った表示viewを定義します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/09/28
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -21,6 +21,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の元の時刻と話者の参照を持つ置換本文を追加
  * </pre>
  * @note 所有投影をアプリの表示workerから使用します。実生成器は別interfaceで未採用です
  */
@@ -38,6 +39,7 @@
 #include <vector>
 
 #include "core/pipeline.h"
+#include "core/transcript_replace.h"
 
 namespace koefude {
 
@@ -290,20 +292,23 @@ class ReadingViewSnapshot final {
 	ReadingViewSnapshot() = default ;
 	friend ReadingViewSnapshot makeReadingView( std::shared_ptr<const Transcript> source, const ReadingSourceKey &key,
 											   std::shared_ptr<const FormattedTranscript> formatted,
-											   ReadingDisplay							  display) ;
+											   ReadingDisplay							  display,
+											   std::span<const TranscriptReplacement>	  replacements) ;
 
 	/// この表示に使った元の履歴と本文
 	ReadingSourceKey		   key_ ;
 	/// 現在の表示版
 	ReadingDisplay			   display_ = ReadingDisplay::ORIGINAL ;
 	/// 借用行の所有元
-	std::shared_ptr<const Transcript>		   source_ ;
+	std::shared_ptr<const Transcript>				source_ ;
 	/// 整形時だけ本文を保持
-	std::shared_ptr<const FormattedTranscript> formatted_ ;
+	std::shared_ptr<const FormattedTranscript>		formatted_ ;
+	/// 置換後の本文をsnapshotの複製間でも同じ寿命で保持
+	std::shared_ptr<const std::vector<std::string>> replacedText_ ;
 	/// 元行と同順の借用view
-	std::vector<ReadingLineView>			   lines_ ;
+	std::vector<ReadingLineView>					lines_ ;
 	/// 話者filterをかける前のgroup
-	std::vector<ReadingGroup>				   groups_ ;
+	std::vector<ReadingGroup>						groups_ ;
 } ;
 
 //------------------------------------------------------------------------------
@@ -347,12 +352,14 @@ void validateReadingResponse( const Transcript &source, const ReadingRequest &re
  * @param[in] key 永続履歴IDと原文fingerprint
  * @param[in] formatted 整形表示時の候補。原文表示では参照しない。null可
  * @param[in] display 要求された表示版
+ * @param[in] replacements 原文表示にだけ適用する検証済みの文字置換。呼出し中のみ借用
  * @return 元本文と整形本文の寿命を保持した所有snapshot
  * @throws OperationError source/整形の不一致、行数・容量・Unicode違反
  */
 //------------------------------------------------------------------------------
 [[nodiscard]] ReadingViewSnapshot makeReadingView( std::shared_ptr<const Transcript> source, const ReadingSourceKey &key,
 												  std::shared_ptr<const FormattedTranscript> formatted,
-												  ReadingDisplay							 display) ;
+												  ReadingDisplay							 display,
+												  std::span<const TranscriptReplacement>	 replacements = {}) ;
 
 } // namespace koefude

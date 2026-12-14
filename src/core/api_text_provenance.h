@@ -5,7 +5,7 @@
  *
  * @file api_text_provenance.h
  * @brief 補正本文の保存出所と自由文を受け取らないイベント境界を定義します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/11/08
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -23,6 +23,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1428の関数ヘッダーを上下区切り線と複数行へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGeminiの固定出所を追加
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -54,7 +55,9 @@ enum class ApiProvenanceModel {
 	/// gpt-6.1-terra、既存の整数値を維持して末尾追加
 	GPT61_TERRA,
 	/// 音声APIの要求/厳密応答だけ。text互換性には追加しません
-	GPT_TRANSCRIBE
+	GPT_TRANSCRIBE,
+	/// Google音声APIの検証済み固定名
+	GEMINI_TRANSCRIBE_1
 } ;
 /** @brief 実応答の日付付きIDも整数だけで表します */
 struct ApiProvenanceId {

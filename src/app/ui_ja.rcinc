@@ -2,7 +2,7 @@
 /**
  * @file ui_ja.rcinc
  * @brief 言語別のUI文字列と標準menuを定義します。
- * @version 1.2.0
+ * @version 1.3.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @copyright Copyright (c) 2026 Shunji Ogawa. MIT License.
@@ -50,6 +50,12 @@
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463の同時発話の試用選択と結果文言を追加
  * 1.2.0 Shunji Ogawa 2026/12/04 ADR1466で同時発話分離の対象を表示
  * 1.2.0 Shunji Ogawa 2026/12/04 ADR1467のモデル確認待ちを表示
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGemini設定と送信確認の表示を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1471のGeminiキー変更と登録済みの案内を更新
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1473のGeminiの自動選択と話者分離の説明を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の原文置換の操作と案内を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGeminiの自動話者分離の説明を更新
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGeminiで処理済み音声を送る場合の案内を追加
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -102,6 +108,7 @@ BEGIN
     POPUP "編集(&E)"
     BEGIN
         MENUITEM "全文コピー(&C)", IDC_COPY
+        MENUITEM "原文の文字を置換(&P)…", IDC_TRANSCRIPT_REPLACE
         MENUITEM "話者名を変更(&N)…", IDC_RENAME
         MENUITEM "選択した履歴を削除(&D)\tDelete", IDC_HISTORY_REMOVE
         MENUITEM "履歴を全削除(&L)", IDC_CLEAR
@@ -348,7 +355,7 @@ BEGIN
     IDS_AUDIO_EMPTY "音声API: 全区間の応答は空本文でした"
     IDS_AUDIO_CANCELLED "音声API: 取り消しました（送信済み分の課金停止は保証されません）"
     IDS_AUDIO_INTERRUPTED "音声API: 前回は中断しました（自動再送なし）"
-    IDS_AUDIO_AUTH "音声API: 認証できません。共有キーを確認してください。"
+    IDS_AUDIO_AUTH "音声API: 認証できません。選択した音声APIのキーを設定で確認してください。"
     IDS_AUDIO_FORBIDDEN "音声API: このキーでは利用できません。利用権限を確認してください。"
     IDS_AUDIO_MODEL_MISSING "音声API: 指定モデルを利用できません。"
     IDS_AUDIO_SIZE "音声API: 送信容量を受け付けられませんでした。"
@@ -357,6 +364,33 @@ BEGIN
     IDS_AUDIO_FAILED "音声API: 通信または応答の検証に失敗しました。自動再送していません。"
     IDS_AUDIO_SAVE_FAILED "音声API: 履歴に保存できませんでした。取得済み本文を保持し後続送信を停止しました。"
     IDS_AUDIO_PARTIAL "部分原文。未処理または未取得の音声があります。"
+    IDS_GEMINI_AUDIO "Gemini Transcribe 1（Google API）"
+    IDS_GEMINI_AUDIO_PROFILE "長時間録音・単語時刻"
+    IDS_GEMINI_NOTICE "音声をGoogle Gemini APIに送信し、文字起こしと話者の自動分離を行います。\nクリアボイスがオンの場合は、PCで処理した音声を送信します。\n100分あたり約0.32米ドル（Google有料枠の公表概算）。\nGoogle AI Studioで発行したキーを登録してください。キーの設定は登録・変更ボタンで確定します。"
+    IDS_GEMINI_KEY_LABEL "Gemini APIキー"
+    IDS_GEMINI_PERSIST "このWindowsユーザーにキーを保存"
+    IDS_GEMINI_REGISTER "キーを登録"
+    IDS_GEMINI_REPLACE "キーを変更"
+    IDS_GEMINI_ERASE "キーを削除"
+    IDS_GEMINI_KEY_SESSION "登録済み（今回の起動中のみ）。変更する場合だけ新しいキーを入力してください。"
+    IDS_GEMINI_KEY_SAVED "登録済み（Windows資格情報に保存）。変更する場合だけ新しいキーを入力してください。"
+    IDS_GEMINI_KEY_MISSING "Gemini APIキーが未設定です。設定 → 文字起こしで登録してください。"
+    IDS_GEMINI_KEY_ERROR "Gemini APIキーの読み込み、登録または削除ができませんでした。"
+    IDS_GEMINI_KEY_BUSY "Gemini APIキーを確認・処理中です。"
+    IDS_GEMINI_SEND_CONFIRM "この録音の音声をGoogle Gemini APIに送信します。Googleのプロジェクトに利用料金がかかる場合があります。文字起こしを開始しますか？"
+    IDS_GEMINI_AUTO_SPEAKERS "自動（Geminiで話者分離）"
+    IDS_GEMINI_SPEAKER_NOTE "Geminiが話者数を自動で推定し、話者を分けます。\n録音を分割した場合は、このPCで区間をまたぐ話者番号を照合します。"
+    IDS_GEMINI_SPEAKER_CONFIRM "この録音の音声をGoogle Gemini APIに送信し、文字起こしと話者分離を依頼します。Googleのプロジェクトに利用料金がかかる場合があります。開始しますか？"
+    IDS_GEMINI_CLEAR_VOICE_CONFIRM "この録音をPC内でクリアボイス処理し、処理後の音声をGoogle Gemini APIに送信します。文字起こしと話者分離には、Googleのプロジェクトに利用料金がかかる場合があります。開始しますか？"
+    IDS_GEMINI_CLEAR_VOICE_ON "クリアボイス：オン"
+    IDS_GEMINI_CLEAR_VOICE_OFF "クリアボイス：オフ"
+    IDS_GEMINI_SPEAKER_METHOD "話者分離：Gemini（区間をまたぐ番号はPC内で照合）"
+    IDS_GEMINI_SPEAKER_TIME_BASIS "Geminiの話者と検証済みの単語時刻を使います。区間をまたいで照合できない話者は未確定と表示します。"
+    IDS_GEMINI_SPEAKER_COVERAGE "Geminiの話者情報を取得できた区間"
+    IDS_GEMINI_TIME_BASIS "検証済みの単語時刻とPC内で推定した話者を表示します。単語時刻が不明な箇所は送信区間の時刻を使います。"
+    IDS_GEMINI_DEVICE "Geminiで音声認識 / 話者はPC内"
+    IDS_GEMINI_COVERAGE_WARNING "一部の区間で、検出された発話の末尾まで単語時刻がありません。音声と文字起こしを照合してください。"
+    IDS_GEMINI_ACTUAL_VERIFIED "実モデル（厳密一致）: gemini-transcribe-1"
     IDS_AUDIO_ORIGIN "要求モデル / 実モデルは未通知（要求名で補完しません）:"
     IDS_AUDIO_TIME_BASIS "時刻は送信した音声区間です。語ごとの同期ではありません。"
     IDS_AUDIO_SEND_DURATION "plan送信時間 / 試行済み時間:"
@@ -454,6 +488,13 @@ BEGIN
     IDS_SHORT_API "API改善"
     IDS_SHORT_AUDIO "音声API"
     IDS_SHORT_REMOVED "削除済み"
+    IDS_TRANSCRIPT_REPLACE_MENU "原文の文字を置換…"
+    IDS_TRANSCRIPT_REPLACE_CONFIRM "件の一致があります。この録音内のすべての一致箇所を置き換えますか？"
+    IDS_TRANSCRIPT_REPLACE_NO_MATCH "原文に一致する文字が見つかりませんでした。"
+    IDS_TRANSCRIPT_REPLACE_INVALID "検索と置換に異なる文字を入力してください。それぞれ改行なしで、UTF-8で1024バイトまで入力できます。"
+    IDS_TRANSCRIPT_REPLACE_UNDO_CONFIRM "この録音で直前に行った置換を取り消しますか？"
+    IDS_TRANSCRIPT_REPLACE_FAILED "文字を置換できませんでした。既存の本文と置換は保持しています。"
+    IDS_TRANSCRIPT_REPLACE_UNSAVED "置換が未保存です。履歴の保存を再試行してから履歴を削除してください。"
     IDS_RECORDING_CLOCK_MENU "録音開始時刻を設定…"
     IDS_RECORDING_CLOCK_LABEL "録音開始時刻（24時間 HH:mm）\r\n発言の元offsetを加算して表示します。日付は設定しません。"
     IDS_RECORDING_CLOCK_CLEAR "解除"

@@ -5,7 +5,7 @@
  *
  * @file reading_export.h
  * @brief 原文または整形文を固定した所有export要求を定義します
- * @version 1.1.0
+ * @version 1.3.0
  * @date 2026/10/04
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -20,6 +20,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.0.0 Shunji Ogawa 2026/11/17 ADR1447の任意録音開始時刻と連続話者見出しを接続
  * 1.1.0 Shunji Ogawa 2026/11/17 ADR1448の録音開始時刻対応版1.1.0へ版を整合
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の原文の書き出し要求に置換規則を追加
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -55,6 +56,8 @@ struct ExportJobRequest {
 	std::shared_ptr<const ApiAudioRecord>			   speakerAudio ;
 	/// 受付時に固定する任意の録音開始分（0..1439）。字幕cueへは適用しない
 	std::optional<std::uint16_t>					   recordingStartMinutes ;
+	/// 原文の保存本文だけに適用する規則
+	std::shared_ptr<const TranscriptReplacements>	   replacements ;
 } ;
 
 //------------------------------------------------------------------------------

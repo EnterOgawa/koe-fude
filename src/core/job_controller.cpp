@@ -5,7 +5,7 @@
  *
  * @file job_controller.cpp
  * @brief 有限キュー、進捗集約、取消し、非同期停止を実装します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -36,6 +36,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGoogleの音声と資格情報の受付を照合
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -179,8 +180,8 @@ std::uint64_t JobController::submit( JobRequest request)
 	if( projection && (!projection->target.historyId || !projection->target.completePrefix || projection->operationId)) {
 		return 0 ;
 	}
-	const bool audio =
-		asr && (asr->audioResume || asr->options.asrModel == AsrModel::OPEN_AI_AUDIO) ; // 単一registry系統
+	const bool audio = asr && (asr->audioResume || asr->options.asrModel == AsrModel::OPEN_AI_AUDIO ||
+							   asr->options.asrModel == AsrModel::GEMINI_AUDIO) ; // 単一registry系統
 	// APIへは明示設定と安定ID/キーrevisionを持つ新規受付だけを許可します
 	if( audio && (!asr->audioApiSelected || !asr->historyId || !asr->apiKeyRevision || asr->operationId ||
 				 (asr->audioResume &&
@@ -190,14 +191,15 @@ std::uint64_t JobController::submit( JobRequest request)
 	}
 	auto *catalog = std::get_if<ApiCatalogJobRequest>( &request.payload) ; // metadata独立要求
 	// 旧operationの再利用を拒否します
-	if( catalog && catalog->operationId != 0) {
+	if( catalog && (catalog->operationId != 0 || (catalog->geminiKey && !catalog->localOnly))) {
 		return 0 ;
 	}
 	auto *api = std::get_if<ApiTextCorrectionJobRequest>( &request.payload) ; // API専用受付
 	// 未発行IDとsource identityだけを受理し、native証拠を捏造しません
-	if( api &&
-	   (api->operationId != 0 || (api->action != ApiTextAction::SET_KEY && api->action != ApiTextAction::ERASE_KEY &&
-								  (!api->source || api->key.historyId == 0)))) {
+	if( api && ((api->geminiKey && api->action != ApiTextAction::SET_KEY && api->action != ApiTextAction::ERASE_KEY) ||
+			   api->operationId != 0 ||
+			   (api->action != ApiTextAction::SET_KEY && api->action != ApiTextAction::ERASE_KEY &&
+				(!api->source || api->key.historyId == 0)))) {
 		return 0 ;
 	}
 	auto *reading = std::get_if<ReadingJobRequest>( &request.payload) ; // 整形時だけの受付情報
@@ -618,7 +620,8 @@ void JobController::run() noexcept
 				// 別画面・別op・キーrevisionの終端を適用しません
 				if( !catalog || output.apiCatalog->request.operationId != job.first ||
 				   output.apiCatalog->request.windowGeneration != catalog->windowGeneration ||
-				   output.apiCatalog->request.keyRevision != catalog->keyRevision) {
+				   output.apiCatalog->request.keyRevision != catalog->keyRevision ||
+				   output.apiCatalog->request.geminiKey != catalog->geminiKey) {
 					throw OperationError( ErrorKind::INVALID_INPUT) ;
 				}
 				terminal.apiCatalog = std::move( output.apiCatalog) ;
@@ -636,6 +639,7 @@ void JobController::run() noexcept
 				// 別source/別opの応答をUIへ適用しません
 				if( !api || output.apiText->request.operationId != job.first ||
 				   output.apiText->request.action != api->action ||
+				   output.apiText->request.geminiKey != api->geminiKey ||
 				   output.apiText->request.catalogGeneration != api->catalogGeneration ||
 				   output.apiText->request.keyRevision != api->keyRevision ||
 				   output.apiText->request.budget != api->budget ||
@@ -732,7 +736,8 @@ void JobController::run() noexcept
 			}
 			// API構成をlocal runnerの成功値へ暗黙fallbackしません
 			if( const auto *asr = std::get_if<AsrJobRequest>( &job.second.payload) ;
-			   asr && asr->options.asrModel == AsrModel::OPEN_AI_AUDIO) {
+			   asr &&
+			   (asr->options.asrModel == AsrModel::OPEN_AI_AUDIO || asr->options.asrModel == AsrModel::GEMINI_AUDIO)) {
 				throw OperationError( ErrorKind::INVALID_INPUT) ;
 			}
 			// 耐久ackは後発cancelで成功を戻しません

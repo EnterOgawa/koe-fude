@@ -5,7 +5,7 @@
  *
  * @file parakeet_engine.cpp
  * @brief 日本語CTCを有界なCUDA/CPU処理と同じweightの再試行で実行します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/09/10
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -27,6 +27,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGeminiのローカル推論経路を拒否
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -474,6 +475,7 @@ Recognition LocalAsrEngine::transcribeObserved( const AudioData &audio, const En
 			}
 			return engine.transcribe( audio, options, stop, progress) ;
 		}
+		case AsrEngine::GEMINI_TRANSCRIPTIONS: // Geminiも専用workerへ限定します
 		case AsrEngine::OPEN_AI_TRANSCRIPTIONS: // APIは専用worker経路以外から実行しません
 			throw OperationError( ErrorKind::INVALID_INPUT) ;
 		case AsrEngine::PARAKEET_CTC: { // 選定済みの日本語CTC構成

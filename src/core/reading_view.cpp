@@ -5,7 +5,7 @@
  *
  * @file reading_view.cpp
  * @brief 確定原文のfingerprintと整形結果の全体検証・表示投影を実装します
- * @version 1.1.2
+ * @version 1.3.0
  * @date 2026/09/28
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -23,6 +23,8 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1451のNemotron 3の話者方式を原文の検証と照合に接続
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGeminiを保存原文のモデルとして扱う
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の不変原文から置換した表示本文を作成
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -245,7 +247,7 @@ void validateSource( const Transcript &source)
 {
 	requireReading( source.speakerCount >= 0 && source.speakerCount <= static_cast<int>( K_MAXIMUM_SEGMENTS) &&
 				   isSupportedSpeakerMethod( source.speakerMethod) && static_cast<unsigned>( source.asrProfile) <= 1 &&
-				   static_cast<unsigned>( source.asrModel) <= 3 && std::isfinite( source.durationSeconds) &&
+				   static_cast<unsigned>( source.asrModel) <= 4 && std::isfinite( source.durationSeconds) &&
 				   source.durationSeconds > 0 &&
 				   source.durationSeconds <= static_cast<double>( K_MAXIMUM_TIMELINE_MS) / 1000) ;
 	requireReading( source.lines.size() <= K_MAXIMUM_SEGMENTS && source.speakerTurns.size() <= K_MAXIMUM_SEGMENTS,
@@ -555,13 +557,15 @@ void validateReadingResponse( const Transcript &source, const ReadingRequest &re
  * @param[in] key 永続履歴IDと原文fingerprint
  * @param[in] formatted 整形表示時の候補。原文表示では参照しない。null可
  * @param[in] display 要求された表示版
+ * @param[in] replacements 原文表示にだけ適用する検証済みの文字置換。呼出し中のみ借用
  * @return 元本文と整形本文の寿命を保持した所有snapshot
  * @throws OperationError source/整形の不一致、行数・容量・Unicode違反
  * @see koefude::makeReadingView
  */
 //------------------------------------------------------------------------------
 ReadingViewSnapshot makeReadingView( std::shared_ptr<const Transcript> source, const ReadingSourceKey &key,
-									std::shared_ptr<const FormattedTranscript> formatted, const ReadingDisplay display)
+									std::shared_ptr<const FormattedTranscript> formatted, const ReadingDisplay display,
+									const std::span<const TranscriptReplacement> replacements)
 {
 	requireReading( source != nullptr && key.historyId != 0 && static_cast<std::uint32_t>( display) <= 1) ;
 	// 原文でもsource keyを照合し、別録音への表示を防ぐ
@@ -578,6 +582,13 @@ ReadingViewSnapshot makeReadingView( std::shared_ptr<const Transcript> source, c
 	view.formatted_ = display == ReadingDisplay::FORMATTED ? std::move( formatted) : nullptr ;
 	view.lines_.reserve( view.source_->lines.size()) ;
 	view.groups_.reserve( view.source_->lines.size()) ;
+	std::shared_ptr<std::vector<std::string>> replaced ; // 元行順の置換本文を構築中だけ変更する所有者
+	std::size_t								  bytesRemaining = K_MAXIMUM_TEXT_BYTES ; // 置換後の全本文に使えるbyte残量
+	// 検証と話者分類には従来の原文を使い、置換本文は独立した所有者へ置く
+	if( display == ReadingDisplay::ORIGINAL && !replacements.empty()) {
+		replaced = std::make_shared<std::vector<std::string>>( view.source_->lines.size()) ;
+		view.replacedText_ = replaced ;
+	}
 	// 行のindexと元metaを維持し、話者filterより前のgroupへ登録する
 	for( std::size_t index = 0; index < view.source_->lines.size(); ++index) {
 		const auto	   &original = view.source_->lines[index] ; // このsnapshotが所有する元行
@@ -585,6 +596,14 @@ ReadingViewSnapshot makeReadingView( std::shared_ptr<const Transcript> source, c
 		line.lineIndex = static_cast<std::uint32_t>( index) ;
 		line.original = &original ;
 		line.text = original.text ;
+		// 表示本文だけに規則を適用し、原文と時刻を借りる行参照を保持する
+		if( replaced) {
+			auto &text = (*replaced)[index] ; // snapshotが所有する当行の置換本文
+			text = applyTranscriptReplacements( original.text, replacements) ;
+			requireReading( text.size() <= bytesRemaining, ErrorKind::RESULT_TOO_LARGE) ;
+			bytesRemaining -= text.size() ;
+			line.text = text ;
+		}
 		// 整形版では置換行だけを別本文へ向け、原文は変更しない
 		if( view.formatted_) {
 			const auto &candidate = view.formatted_->lines[index] ; // 検証済み対応行

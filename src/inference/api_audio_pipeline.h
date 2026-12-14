@@ -5,7 +5,7 @@
  *
  * @file api_audio_pipeline.h
  * @brief 初回音声API jobをdecode、CPU話者、逐次耐久保存へ接続します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/11/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -17,12 +17,14 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1428の関数ヘッダーを上下区切り線と複数行へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGemini前処理の同期依存を追加
  * </pre>
  */
 //------------------------------------------------------------------------------
 #pragma once
 #include "core/api_audio_transcription.h"
 #include "core/job_controller.h"
+#include "core/pipeline.h"
 #include "inference/whole_text_resource_guard.h"
 #include <functional>
 namespace koefude {
@@ -39,6 +41,8 @@ struct ApiAudioPipelineServices {
 						   speech ;
 	/// 空は通常16GB guard、fakeは人工probe
 	WholeTextResourceProbe resourceProbe ;
+	/// Gemini用の音声前処理。通常はクリアボイスを実行し、試験では人工PCMへ切り替え可能
+	AudioPreprocessor	   clearVoice = nullptr ;
 } ;
 //------------------------------------------------------------------------------
 /**

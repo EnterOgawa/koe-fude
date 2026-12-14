@@ -5,7 +5,7 @@
  *
  * @file model_preparation_window.cpp
  * @brief 単一registryからモデル準備の説明と実測進捗を表示します
- * @version 1.1.2
+ * @version 1.3.0
  * @date 2026/09/13
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -24,6 +24,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1451のNemotron weightを話者分離用途として表示
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGemini再開のVAD準備を案内
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -95,8 +96,9 @@ namespace {
 	auto		text = resource( asr.familyResource) + L" / " + resource( asr.choiceResource) + L"\r\n" ;
 	text += resource( IDS_PREP_INTRO) + L"\r\n\r\n" ;
 	// API送信前または明示補助準備では追加PC内用途を容量一覧と同じ画面へ示す
-	if( speakerText || (options.asrModel == AsrModel::OPEN_AI_AUDIO && options.asrProfile == AsrProfile::QUALITY &&
-					   !options.autoLanguage && options.diarization)) {
+	if( (speakerText && options.asrModel != AsrModel::GEMINI_AUDIO) ||
+	   (options.asrModel == AsrModel::OPEN_AI_AUDIO && options.asrProfile == AsrProfile::QUALITY &&
+		!options.autoLanguage && options.diarization)) {
 		text += resource( IDS_SPEAKER_TEXT_NOTICE) + L"\r\n\r\n" ;
 	}
 	// 計画が確定した場合だけ、検査した保存先と不足容量を表示する

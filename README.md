@@ -74,6 +74,18 @@ Whisperとの差は826文字中1文字分と小さく、Whisperが良い録音�
 
 *実アプリ画面（サンプルデータ）*
 
+## ☁️ Gemini Transcribe 1で文字起こしする
+
+KoeFude 1.3.0から、Googleの **Gemini Transcribe 1** を選べます。文字起こしと自動の話者分けを同時に行います。クリアボイスをオンにすると、PCで雑音を抑えた音声を使えます。大切な録音はParakeetの結果とも見比べ、発言の抜けや固有名詞、話者の割り当てを確認できます。 [Googleのモデル案内](https://aistudio.google.com/docs/models/gemini-transcribe-1)
+
+1. [Google AI Studio](https://aistudio.google.com/apikey)でGemini APIキーを発行します。
+2. 「設定 → 設定… → 文字起こし」で **Gemini Transcribe 1（Google API）** を選び、キーを入力して「キーを登録」を押します。
+3. 「適用」を押して音声を追加し、送信先を確認して文字起こしを開始します。
+
+選んだ音声はGoogleへ送信され、API利用料がかかります。長い録音はKoeFudeが分割して送ります。 [詳しい設定手順](docs/user-guide.md#gemini-transcribe-1) [Googleの料金](https://aistudio.google.com/docs/pricing#gemini-transcribe-1)
+
+![文字起こし設定でGemini Transcribe 1、クリアボイス、Gemini APIキーの設定を表示](docs/images/gemini-transcription-settings.png)
+
 ## 📝 文章を読みやすくする
 
 ### 💬 おすすめ：ChatGPTで議事録にする（APIキー不要）
@@ -104,7 +116,7 @@ KoeFudeにAPIキーを設定する必要はありませんが、貼り付けた�
 
 音声認識自体にOpenAI音声APIを選ぶこともできます。音声APIは音声区間、文章改善は文字起こし全文を送る別の操作です。いずれも任意の有料機能で、共通のAPIキーを使います。
 
-## 🔑 APIキー（Secret key）を設定する
+## 🔑 OpenAIのAPIキー（Secret key）を設定する
 
 「Secret key」はOpenAI API用のAPIキーです。API機能を使う場合に設定します。
 

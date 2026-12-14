@@ -5,7 +5,7 @@
  *
  * @file api_model_catalog.h
  * @brief APIモデル発見、検証済み単価、確認snapshotの境界を定義します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/11/08
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -25,6 +25,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGoogle用のPC内キー照会を識別
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -228,6 +229,8 @@ struct ApiCatalogJobRequest {
 	bool							  settingsOnly = false ;
 	/// 明示適用、本文と秘密を持ちません
 	std::optional<ApiGeneralSettings> settings ;
+	/// Googleの資格情報の有無だけを確認する
+	bool							  geminiKey = false ;
 } ;
 /** @brief UIへ秘密も生HTTPも渡さない所有終端です */
 struct ApiCatalogJobCompletion {

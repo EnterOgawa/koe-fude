@@ -5,7 +5,7 @@
  *
  * @file history.cpp
  * @brief 履歴の保存形式と外部byte列の件数・文字・時刻を検証します
- * @version 1.1.2
+ * @version 1.3.0
  * @date 2026/09/10
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -34,6 +34,9 @@
  * 1.1.0 Shunji Ogawa 2026/11/17 ADR1448の録音開始時刻対応版1.1.0へ版を整合
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1451の既存の履歴形式でNemotron 3の方式を保存・復元
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGeminiを含む履歴だけをV10で保存
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1473のGoogle話者分離を含む履歴V11を接続
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のクリアボイスを含むGemini履歴V12を追加
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -60,7 +63,10 @@
 namespace koefude {
 namespace {
 constexpr std::uint64_t K_HISTORY_MAGIC = 0x3154534948464f4bULL ; // ASCIIのKOFHIST1識別子
-constexpr std::uint32_t K_HISTORY_VERSION = 9 ; // V8末尾へ録音開始分だけを追加し、旧原文と独立拡張を保持
+constexpr std::uint32_t K_CLOCK_HISTORY_VERSION = 9 ; // 録音開始分を保持する従来形式
+constexpr std::uint32_t K_GEMINI_HISTORY_VERSION = 10 ; // Geminiの従来文字起こし結果に使う
+constexpr std::uint32_t K_GEMINI_SPEAKER_HISTORY_VERSION = 11 ; // Google話者とPC内参照を含む履歴
+constexpr std::uint32_t K_HISTORY_VERSION = 12 ; // Geminiの前処理後PCM照合値を含む履歴
 constexpr std::size_t	K_MAXIMUM_PATH_BYTES = 32767 * 4 ; // UTF-8で保持できるpathのbyte上限
 constexpr std::size_t	K_MAXIMUM_NAME_BYTES = 256 ; // UIが受け付ける64 UTF-16単位のUTF-8上限
 
@@ -124,7 +130,7 @@ void validateResult( const Transcript &result)
 {
 	requireHistory( result.speakerCount >= 0 && result.speakerCount <= static_cast<int>( K_MAXIMUM_SEGMENTS) &&
 				   isSupportedSpeakerMethod( result.speakerMethod) && static_cast<unsigned>( result.asrProfile) <= 1 &&
-				   static_cast<unsigned>( result.asrModel) <= 3 &&
+				   static_cast<unsigned>( result.asrModel) <= 4 &&
 				   static_cast<unsigned>( result.diarizationError) <=
 					   static_cast<unsigned>( ErrorKind::TEMPORARY_STORAGE)) ;
 	requireHistory( !(result.usedGpu && result.cpuRetried)) ; // 再試行の成功先はCPUに限定する
@@ -240,8 +246,10 @@ void validateSnapshot( const HistorySnapshot &snapshot)
 		} else {
 			requireHistory( completed == static_cast<bool>( entry.result)) ;
 		}
-		requireHistory( !entry.result || entry.result->asrModel != AsrModel::OPEN_AI_AUDIO ||
-					   static_cast<bool>( entry.apiAudio)) ;
+		requireHistory(
+			!entry.result ||
+			(entry.result->asrModel != AsrModel::OPEN_AI_AUDIO && entry.result->asrModel != AsrModel::GEMINI_AUDIO) ||
+			static_cast<bool>( entry.apiAudio)) ;
 		// 本文を持つ完了項目だけに話者filterを適用する
 		if( entry.result) {
 			validateResult( *entry.result) ;
@@ -673,6 +681,7 @@ void writeResult( Writer &writer, const Transcript &result)
 	result.speakerMethod = static_cast<SpeakerMethod>( reader.number()) ;
 	result.asrProfile = static_cast<AsrProfile>( reader.number()) ;
 	result.asrModel = static_cast<AsrModel>( reader.number()) ;
+	requireHistory( version >= K_GEMINI_HISTORY_VERSION || result.asrModel != AsrModel::GEMINI_AUDIO) ;
 	result.speechFilter = reader.flag() ;
 	result.diarizationRequested = reader.flag() ;
 	result.diarizationWarning = reader.flag() ;
@@ -1022,7 +1031,22 @@ void writeHistory( const HistorySnapshot &snapshot, Writer &writer)
 {
 	validateSnapshot( snapshot) ;
 	writer.number( K_HISTORY_MAGIC, 8) ;
-	writer.number( K_HISTORY_VERSION) ;
+	auto version = K_CLOCK_HISTORY_VERSION ; // Gemini結果を含まない履歴ではV9を使う
+	// 混在するすべての行のうち、最も新しい保存条件を履歴全体に使う
+	for( const auto &entry : snapshot.entries) {
+		// Geminiの行だけで音声計画の追加条件を判定する
+		if( entry.apiAudio && entry.apiAudio->plan.version == K_GEMINI_AUDIO_PLAN) {
+			const auto &plan = entry.apiAudio->plan ; // 当行の送信条件の正本
+			// 前処理したGeminiの行が一つでもあればV12を使う
+			if( plan.clearVoicePcmSha256) {
+				version = K_HISTORY_VERSION ;
+				break ;
+			}
+			version = std::max( version, plan.geminiSpeakerDiarization ? K_GEMINI_SPEAKER_HISTORY_VERSION
+																	  : K_GEMINI_HISTORY_VERSION) ;
+		}
+	}
+	writer.number( version) ;
 	writer.number( snapshot.nextId, 8) ;
 	writer.number( snapshot.entries.size()) ;
 	// 検証済みの履歴を登録順に記録する
@@ -1137,7 +1161,8 @@ HistorySnapshot decodeHistory( const std::span<const std::uint8_t> bytes)
 	const auto version = reader.number() ; // 並びが同じ旧版との互換性を確認する版番号
 	// 対応する旧版だけを明示して許可し、未知の新形式を推測で読まない
 	if( version != 1 && version != 2 && version != 3 && version != 4 && version != 5 && version != 6 && version != 7 &&
-	   version != 8 && version != K_HISTORY_VERSION) {
+	   version != 8 && version != K_CLOCK_HISTORY_VERSION && version != K_GEMINI_HISTORY_VERSION &&
+	   version != K_GEMINI_SPEAKER_HISTORY_VERSION && version != K_HISTORY_VERSION) {
 		throw HistoryError( HistoryErrorKind::VERSION) ;
 	}
 	HistorySnapshot snapshot ; // 完全検証後にだけ呼出し元へ返す所有履歴
@@ -1232,10 +1257,13 @@ HistorySnapshot decodeHistory( const std::span<const std::uint8_t> bytes)
 				} catch( const OperationError &error) {
 					throw HistoryError( HistoryErrorKind::CORRUPT, error.code()) ;
 				}
+				requireHistory( !entry.apiAudio->plan.geminiSpeakerDiarization ||
+							   version >= K_GEMINI_SPEAKER_HISTORY_VERSION) ;
+				requireHistory( !entry.apiAudio->plan.clearVoicePcmSha256 || version >= K_HISTORY_VERSION) ;
 				// 保存bodyを再生成せず、表示時刻のbasisだけをrecordから復元します
 				if( entry.result) {
 					auto source = std::make_shared<Transcript>( *entry.result) ;
-					source->apiAudioWindowTimes = true ;
+					source->apiAudioWindowTimes = source->asrModel == AsrModel::OPEN_AI_AUDIO ;
 					entry.result = std::move( source) ;
 				}
 			}

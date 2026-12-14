@@ -5,7 +5,7 @@
  *
  * @file api_audio_status.h
  * @brief 音声APIだけの実進捗、部分状態、料金出所を表示します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/11/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -19,6 +19,10 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1428の関数ヘッダーを上下区切り線と複数行へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGeminiの出所・時刻・発話末尾の注意を表示
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1470の送信前入力診断を通信失敗から分離
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1473のGeminiの話者出所と検証済み区間数を表示
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGemini認識結果にクリアボイスの使用状態を表示
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -44,6 +48,8 @@ struct ApiAudioStatusView {
 	bool					   preparationFailed = false ;
 	/// 未耐久prefixを成功へしません
 	bool					   saveFailed = false ;
+	/// 送信前に元ファイルまたは親フォルダーが見つからなかった
+	bool					   inputFileMissing = false ;
 	/// HTTP0と実statusを区別
 	unsigned				   http = 0 ;
 	/// 元通信code
@@ -61,7 +67,8 @@ struct ApiAudioStatusView {
 		unsigned id = IDS_AUDIO_PREPARING ; // 準備中の既定表示
 		// 保存済みの終端とHTTP原因を音声再生失敗から分離します
 		if( ended) {
-			id = preparationFailed								  ? IDS_AUDIO_RESUME_PREP_FAILED
+			id = inputFileMissing								  ? IDS_INPUT_FILE_MISSING
+				 : preparationFailed							  ? IDS_AUDIO_RESUME_PREP_FAILED
 				 : saveFailed									  ? IDS_AUDIO_SAVE_FAILED
 				 : terminal == ApiAudioTerminal::COMPLETED		  ? IDS_AUDIO_DONE
 				 : terminal == ApiAudioTerminal::NO_SPEECH		  ? IDS_AUDIO_NO_SPEECH
@@ -115,9 +122,10 @@ struct ApiAudioStatusView {
 		if( ended && prefix && terminal != ApiAudioTerminal::COMPLETED) {
 			value += L" / " + resource( IDS_AUDIO_PARTIAL) ;
 		}
-		// 固定診断値だけを表示し自由文/bodyを持ち込みません
+		// 元ファイルが見つからない時はWindows診断値を表示し、通信終了時はHTTPと元の診断値を保持します
 		if( ended && (http || code)) {
-			value += L" [HTTP " + std::to_wstring( http) + L", " + std::to_wstring( code) + L"]" ;
+			value += inputFileMissing ? L" [Windows " + std::to_wstring( code) + L"]"
+									  : L" [HTTP " + std::to_wstring( http) + L", " + std::to_wstring( code) + L"]" ;
 		}
 		return value ;
 	}
@@ -164,9 +172,19 @@ struct ApiAudioStatusView {
 [[nodiscard]] inline std::wstring apiAudioDetails( const ApiAudioRecord &r)
 {
 	// tooltip全体を所有する表示文。原文本文や入力pathを含めず、固定説明と数値だけを追加する
-	auto text = resource( IDS_AUDIO_ORIGIN) + L" gpt-transcribe\r\n" + resource( IDS_AUDIO_TIME_BASIS) ;
-	text += L"\r\n" +
-			resource( r.plan.version == 2 ? IDS_AUDIO_CONTEXT_NOTICE : IDS_AUDIO_STANDARD_NOTICE) ; // 要求IDと実IDは別
+	const bool gemini = r.plan.version == K_GEMINI_AUDIO_PLAN ; // 保存された計画の送信先
+	const auto basis = r.plan.geminiSpeakerDiarization ? IDS_GEMINI_SPEAKER_TIME_BASIS
+					   : gemini						   ? IDS_GEMINI_TIME_BASIS
+													   : IDS_AUDIO_TIME_BASIS ;
+	auto	   text =
+		resource( IDS_AUDIO_ORIGIN) + (gemini ? L" gemini-transcribe-1\r\n" : L" gpt-transcribe\r\n") + resource( basis) ;
+	// 実行時の前処理を現在の設定値から推測しない
+	if( gemini) {
+		text += L"\r\n" + resource( r.plan.clearVoicePcmSha256 ? IDS_GEMINI_CLEAR_VOICE_ON : IDS_GEMINI_CLEAR_VOICE_OFF) ;
+	}
+	text += L"\r\n" + resource( gemini				 ? IDS_GEMINI_NOTICE
+							   : r.plan.version == 2 ? IDS_AUDIO_CONTEXT_NOTICE
+													 : IDS_AUDIO_STANDARD_NOTICE) ; // 要求IDと実IDは別
 	text += L"\r\n" + resource( IDS_AUDIO_SEND_DURATION) + L" " + std::to_wstring( r.plan.sendSamples / K_SAMPLE_RATE) +
 			resource( IDS_AUDIO_SECONDS) + L" / " + std::to_wstring( r.attemptedSamples / K_SAMPLE_RATE) +
 			resource( IDS_AUDIO_SECONDS) ;
@@ -176,14 +194,20 @@ struct ApiAudioStatusView {
 	text += std::wstring( 6 - fraction.size(), L'0') + fraction ;
 	text +=
 		L" / UTC " + formatApiCatalogTime( r.plan.price.metadata.fetched) + L"\r\n" + resource( IDS_AUDIO_USAGE_UNKNOWN) ;
-	bool   verified = !r.chunks.empty() ; // 要求IDで実応答を補完しません
-	bool   unverified = false ; // 任意prefix通知は料金保留
-	double observed = 0 ; // 通知されたdurationだけを合計
-	bool   duration = false ; // 未通知を0秒と混同しません
+	bool		verified = !r.chunks.empty() ; // 要求IDで実応答を補完しません
+	bool		unverified = false ; // 任意prefix通知は料金保留
+	double		observed = 0 ; // 通知されたdurationだけを合計
+	bool		duration = false ; // 未通知を0秒と混同しません
+	bool		coverageWarning = false ; // 末尾の検出発話に時刻付き本文がない窓
+	std::size_t completedSpeech = 0 ; // 空の応答を除いた完全応答の窓数
+	std::size_t speakerWindows = 0 ; // Geminiの話者を検証できた語がある窓数
 	// 小さいmetadataだけを全実応答から集計します
 	for( const auto &c : r.chunks) {
 		verified = verified && c.modelReport == ApiAudioModelReport::VERIFIED ;
 		unverified = unverified || c.modelReport == ApiAudioModelReport::UNVERIFIED ;
+		coverageWarning = coverageWarning || c.coverageWarning ;
+		completedSpeech += c.complete && !c.text.empty() ;
+		speakerWindows += !c.speakerTokens.empty() ;
 		// 未通知を0秒とみなさず、応答に実在するdurationだけを観測量へ加える
 		if( c.usage.seconds) {
 			observed += *c.usage.seconds ;
@@ -192,13 +216,22 @@ struct ApiAudioStatusView {
 	}
 	// 全応答が実モデルを検証済みの場合だけ、検証済みと明示する
 	if( verified) {
-		text += L"\r\n" + resource( IDS_AUDIO_ACTUAL_VERIFIED) ;
+		text += L"\r\n" + resource( gemini ? IDS_GEMINI_ACTUAL_VERIFIED : IDS_AUDIO_ACTUAL_VERIFIED) ;
 	} else if( unverified) {
 		text += L"\r\n" + resource( IDS_AUDIO_ACTUAL_UNVERIFIED) ;
 	}
 	// 一つでも通知を観測した場合だけ、実観測durationを説明へ含める
 	if( duration) {
 		text += L"\r\n" + resource( IDS_AUDIO_USAGE_OBSERVED) + std::to_wstring( observed) + resource( IDS_AUDIO_SECONDS) ;
+	}
+	// 取得済み本文を利用できる状態で、聞き直しが必要な場合を知らせます
+	if( coverageWarning) {
+		text += L"\r\n" + resource( IDS_GEMINI_COVERAGE_WARNING) ;
+	}
+	// Google側の検証済み話者情報の有無を、録音内での番号照合とは別に示します
+	if( r.plan.geminiSpeakerDiarization && completedSpeech != 0) {
+		text += L"\r\n" + resource( IDS_GEMINI_SPEAKER_COVERAGE) + L" " + std::to_wstring( speakerWindows) + L"/" +
+				std::to_wstring( completedSpeech) ;
 	}
 	// 過去価格は今回の単価で再計算せず操作ごとに表示します
 	for( const auto &a : r.attempts) {
@@ -229,7 +262,8 @@ struct ApiAudioStatusView {
 		text +=
 			L"\r\n" + resource( IDS_AUDIO_REMAINING) + L" $" + std::to_wstring( static_cast<double>( amount) / 1'000'000) ;
 	}
-	text += L"\r\nhttps://developers.openai.com/api/docs/pricing.md" ;
+	text += gemini ? L"\r\nhttps://aistudio.google.com/docs/pricing#gemini-transcribe-1"
+				   : L"\r\nhttps://developers.openai.com/api/docs/pricing.md" ;
 	return text ;
 }
 } // namespace koefude

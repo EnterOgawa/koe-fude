@@ -5,7 +5,7 @@
  *
  * @file api_model_catalog.cpp
  * @brief 有界metadata解析と凍結料金snapshotを実装します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/11/08
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -27,6 +27,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1476のFastとUltrafastをStandard単価表の範囲から除外
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -589,13 +590,27 @@ std::map<std::string, ApiModelPrice> parseApiPrices( std::string_view body)
 	}
 	const auto sectionEnd = static_cast<std::size_t>( std::distance( all.begin(), boundary)) ; // 最初の価格種別境界
 	const auto standard = uniqueLine( all, "### Standard pricing data", flagship, sectionEnd) ; // Flagshipだけ
-	const auto batch = uniqueLine( all, "### Batch pricing data", standard, sectionEnd) ; // 次mode境界
+	const auto batch = uniqueLine( all, "### Batch pricing data", standard, sectionEnd) ; // 必須の後続モード境界
+	const auto nextMode =
+		std::find_if( all.begin() + standard + 1, all.begin() + batch,
+			//------------------------------------------------------------------------------
+			/**
+			 * @brief Batchの前に挿入される既知の速度別の単価見出しを照合します
+			 * @param[in] line FlagshipのStandardとBatchの間の一行
+			 * @return FastまたはUltrafastの価格見出しと完全一致する場合true
+			 */
+			//------------------------------------------------------------------------------
+			[]( const std::string_view line)
+			{
+				return line == "### Fast pricing data" || line == "### Ultrafast pricing data" ;
+			}) ; // 速度別の表がない旧形式ではBatchが終端
+	const auto standardEnd = static_cast<std::size_t>( std::distance( all.begin(), nextMode)) ; // Standard表の検索終端
 	static_cast<void>( uniqueLine( all, "Prices per 1M tokens.", flagship, sectionEnd)) ;
 	static_cast<void>(
 		uniqueLine( all, "Short context: ≤272K input tokens. Long context: >272K input tokens.", flagship, sectionEnd)) ;
-	const auto header = uniqueLine( all, K_HEADER, standard, batch) ; // 一つだけの11列表
+	const auto header = uniqueLine( all, K_HEADER, standard, standardEnd) ; // Standard内の一つだけの11列表
 	// 列区切りの変更を推測補正しません
-	if( header + 1 >= batch || all[header + 1] != K_DELIMITER) {
+	if( header + 1 >= standardEnd || all[header + 1] != K_DELIMITER) {
 		invalid() ;
 	}
 	// HTML応答をMarkdownと取り違えません。公式anchorと既知モデル注釈は別契約です
@@ -608,7 +623,7 @@ std::map<std::string, ApiModelPrice> parseApiPrices( std::string_view body)
 	std::map<std::string, ApiModelPrice> result ; // Short/Longを別位置で保持
 	std::size_t							 row = header + 2 ; // 最初のdata行
 	// 空行で対象表を終了し、後続旧4列表へ流しません
-	for(; row < batch && !all[row].empty(); ++row) {
+	for(; row < standardEnd && !all[row].empty(); ++row) {
 		auto line = all[row] ; // 現在行
 		// 最大行数と明示pipe両端を要求します
 		if( result.size() >= 1024 || !line.starts_with( '|') || !line.ends_with( '|')) {
@@ -656,7 +671,7 @@ std::map<std::string, ApiModelPrice> parseApiPrices( std::string_view body)
 		invalid() ;
 	}
 	// 同Standard内の表を一つずつ確認し未知headerを混入させません
-	for(; row < batch; ++row) {
+	for(; row < standardEnd; ++row) {
 		// pipe行は旧4列headerから始まる別表だけを許可します
 		if( all[row].starts_with( "| Model") && all[row] != "| Model | Input | Output | Cached input |") {
 			invalid() ;

@@ -5,7 +5,7 @@
  *
  * @file api_audio_transcription.cpp
  * @brief 音声APIの非重複plan、strict応答、V8 recordを実装します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/11/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -21,6 +21,10 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGemini専用planと語時刻を保存・復元
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1473のGoogle話者の照合条件と応答を保存検証へ接続
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGeminiの新規送信計画に話者分離を指定
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGemini送信計画に処理後PCMの照合値を保存
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -146,8 +150,8 @@ Json planJson( const ApiAudioPlan &p)
 		windows.push_back( {w.begin, w.end, w.speakers}) ;
 	}
 	auto value = Json{{"version", p.version},
-					  {"model", K_API_AUDIO_MODEL},
-					  {"basis", "LocalAudioWindow"},
+					  {"model", p.version == K_GEMINI_AUDIO_PLAN ? K_GEMINI_AUDIO_MODEL : K_API_AUDIO_MODEL},
+					  {"basis", p.version == K_GEMINI_AUDIO_PLAN ? "GeminiWordUtf8" : "LocalAudioWindow"},
 					  {"pcm",
 					   {{"version", p.pcm.version},
 						{"samples", p.pcm.sampleCount},
@@ -173,6 +177,20 @@ Json planJson( const ApiAudioPlan &p)
 		value["minimum_samples"] = 60ULL * K_SAMPLE_RATE ;
 		value["maximum_samples"] = K_API_AUDIO_CONTEXT_SAMPLES ;
 	}
+	// 従来planのcanonical byteを維持し、新方式だけを送信条件のdigestへ束縛します
+	if( p.geminiSpeakerDiarization) {
+		value["gemini_diarization"] = true ;
+		auto reference = Json::array() ; // 元録音のPC内話者区間だけ
+		// 録音全体の照合根拠を保存し、再開で話者を再推論しません
+		for( const auto &turn : p.speakerReference) {
+			reference.push_back( {turn.startMs, turn.endMs, turn.speaker}) ;
+		}
+		value["speaker_reference"] = std::move( reference) ;
+	}
+	// クリアボイスを使ったGeminiだけに送信元の全PCM照合値を束縛する
+	if( p.clearVoicePcmSha256) {
+		value["clear_voice_pcm_sha256"] = *p.clearVoicePcmSha256 ;
+	}
 	return value ;
 }
 //------------------------------------------------------------------------------
@@ -184,13 +202,27 @@ Json planJson( const ApiAudioPlan &p)
 void validatePlan( const ApiAudioPlan &p)
 {
 	// 保存値から別model/単位/整数境界を推測採用しません
-	if( (p.version != 1 && p.version != 2) || p.pcm.version != 1 || p.pcm.sampleCount == 0 ||
-	   p.pcm.sampleCount > K_MAXIMUM_TIMELINE_SAMPLES || p.pcm.sampleRate != K_SAMPLE_RATE || p.pcm.channels != 1 ||
-	   p.pcm.originSample != 0 || p.windows.size() > K_MAXIMUM_SEGMENTS || !p.price.price.microPerMinute ||
-	   *p.price.price.microPerMinute > 1'000'000'000 ||
-	   p.price.source != "https://developers.openai.com/api/docs/pricing.md" || p.price.parser != 1 ||
-	   p.price.metadata.fetched <= 0 || p.price.metadata.attempted < 0 || p.price.metadata.http > 599) {
+	const bool gemini = p.version == K_GEMINI_AUDIO_PLAN ; // 専用planの確定済み送信先
+	if( (p.version != 1 && p.version != 2 && !gemini) || (gemini && p.autoLanguage) || p.pcm.version != 1 ||
+	   (p.clearVoicePcmSha256 && (!p.geminiSpeakerDiarization || *p.clearVoicePcmSha256 == ApiTextDigest{})) ||
+	   (p.geminiSpeakerDiarization && (!gemini || !p.diarization)) ||
+	   (!p.geminiSpeakerDiarization && !p.speakerReference.empty()) || p.speakerReference.size() > K_MAXIMUM_SEGMENTS ||
+	   p.pcm.sampleCount == 0 || p.pcm.sampleCount > K_MAXIMUM_TIMELINE_SAMPLES || p.pcm.sampleRate != K_SAMPLE_RATE ||
+	   p.pcm.channels != 1 || p.pcm.originSample != 0 || p.windows.size() > K_MAXIMUM_SEGMENTS ||
+	   !p.price.price.microPerMinute || *p.price.price.microPerMinute > 1'000'000'000 ||
+	   p.price.source != (gemini ? K_GEMINI_AUDIO_PRICE : "https://developers.openai.com/api/docs/pricing.md") ||
+	   p.price.parser != (gemini ? 2U : 1U) || p.price.metadata.fetched <= 0 || p.price.metadata.attempted < 0 ||
+	   p.price.metadata.http > 599) {
 		invalid() ;
+	}
+	// PC内の参照区間へ元音声の範囲外や未定義のclusterを混ぜません
+	for( const auto &turn : p.speakerReference) {
+		// 時刻は元PCM基準の正の半開区間です
+		if( turn.startMs < 0 || turn.endMs <= turn.startMs ||
+		   turn.endMs > static_cast<std::int64_t>( (p.pcm.sampleCount + 15) / 16) || turn.speaker < 0 ||
+		   turn.speaker >= static_cast<int>( K_MAXIMUM_SEGMENTS)) {
+			invalid() ;
+		}
 	}
 	std::uint64_t previous = 0 ; // 先行終端、非重複照合
 	std::uint64_t samples = 0 ; // overflowしないplan総量
@@ -199,7 +231,8 @@ void validatePlan( const ApiAudioPlan &p)
 	for( const auto &w : p.windows) {
 		// 候補の重複/逆順と範囲外を拒否します
 		if( w.begin < previous || w.end <= w.begin || w.end > p.pcm.sampleCount ||
-		   w.end - w.begin > (p.version == 2
+		   w.end - w.begin > (gemini ? K_API_AUDIO_WINDOW_SAMPLES
+							  : p.version == 2
 								  ? K_API_AUDIO_CONTEXT_SAMPLES
 								  : (w.speakers.size() > 1 ? 26ULL * K_SAMPLE_RATE : K_API_AUDIO_WINDOW_SAMPLES)) ||
 		   w.speakers.size() > 20 || !std::is_sorted( w.speakers.begin(), w.speakers.end()) ||
@@ -209,7 +242,7 @@ void validatePlan( const ApiAudioPlan &p)
 			invalid() ;
 		}
 		// 新方式は最初から最後まで連続し、中間窓を60秒未満へ縮めません
-		if( p.version == 2 && ((previous && w.begin != previous) ||
+		if( p.version != 1 && ((previous && w.begin != previous) ||
 							  (&w != &p.windows.back() && w.end - w.begin < 60ULL * K_SAMPLE_RATE))) {
 			invalid() ;
 		}
@@ -249,16 +282,37 @@ Json usageJson( const ApiAudioUsage &u)
 //------------------------------------------------------------------------------
 Json chunkJson( const ApiAudioChunkResult &c)
 {
-	return Json{{"index", c.index},
-				{"complete", c.complete},
-				{"text", c.text},
-				{"languages", c.languages ? Json( *c.languages) : Json( nullptr)},
-				{"usage", usageJson( c.usage)},
-				{"model", static_cast<unsigned>( c.modelReport)},
-				{"billing", static_cast<unsigned>( c.billing)},
-				{"http", c.http},
-				{"code", c.code},
-				{"http_error", static_cast<unsigned>( c.httpError)}} ;
+	auto value = Json{{"index", c.index},
+					  {"complete", c.complete},
+					  {"text", c.text},
+					  {"languages", c.languages ? Json( *c.languages) : Json( nullptr)},
+					  {"usage", usageJson( c.usage)},
+					  {"model", static_cast<unsigned>( c.modelReport)},
+					  {"billing", static_cast<unsigned>( c.billing)},
+					  {"http", c.http},
+					  {"code", c.code},
+					  {"http_error", static_cast<unsigned>( c.httpError)}} ;
+	// 語時刻のない旧応答は従来と同じ形で保存します
+	if( !c.tokens.empty()) {
+		auto words = Json::array() ; // 語ごとの相対時刻とUTF-8終端
+		for( const auto &token : c.tokens) {
+			words.push_back( {token.startMs, token.endMs, token.textEnd}) ;
+		}
+		value["words"] = std::move( words) ;
+	}
+	// 同じ応答で確認できた話者付きの語だけを独立した範囲として保存します
+	if( !c.speakerTokens.empty()) {
+		auto words = Json::array() ; // 音声や元の生応答は保持しません
+		// 窓内の時刻とUTF-8本文範囲、話者を元順のまま保持します
+		for( const auto &word : c.speakerTokens) {
+			words.push_back( {word.startMs, word.endMs, word.textBegin, word.textEnd, word.speaker}) ;
+		}
+		value["speaker_words"] = std::move( words) ;
+	}
+	if( c.coverageWarning) {
+		value["coverage_warning"] = true ;
+	}
+	return value ;
 }
 //------------------------------------------------------------------------------
 /**
@@ -285,6 +339,43 @@ ApiAudioChunkResult readChunk( const Json &c)
 	v.http = static_cast<unsigned>( uintValue( c.at( "http"), 599)) ;
 	v.code = static_cast<std::uint32_t>( uintValue( c.at( "code"), UINT32_MAX)) ;
 	v.httpError = static_cast<ApiTextHttpError>( uintValue( c.at( "http_error"), 7)) ;
+	v.coverageWarning = c.value( "coverage_warning", false) ;
+	// Gemini応答だけがこの任意fieldを保持します
+	if( c.contains( "words")) {
+		const auto &words = c.at( "words") ; // 受信済み有界語列
+		if( !words.is_array() || words.empty() || words.size() > K_MAXIMUM_ASR_TOKENS) {
+			invalid() ;
+		}
+		for( const auto &word : words) {
+			if( !word.is_array() || word.size() != 3) {
+				invalid() ;
+			}
+			v.tokens.push_back( {static_cast<std::int64_t>( uintValue( word[0], 600'000)),
+								static_cast<std::int64_t>( uintValue( word[1], 600'000)),
+								static_cast<std::size_t>( uintValue( word[2], K_API_AUDIO_TEXT_LIMIT))}) ;
+		}
+	}
+	// Googleの話者付きの語範囲を有界に復元します
+	if( c.contains( "speaker_words")) {
+		const auto &words = c.at( "speaker_words") ; // 窓内の語範囲
+		// 固定上限を確認してから確保します
+		if( !words.is_array() || words.empty() || words.size() > K_MAXIMUM_ASR_TOKENS) {
+			invalid() ;
+		}
+		v.speakerTokens.reserve( words.size()) ;
+		// 時刻は窓内ms、本文位置は同じUTF-8本文内のbyteです
+		for( const auto &word : words) {
+			// 固定した5要素だけを扱います
+			if( !word.is_array() || word.size() != 5) {
+				invalid() ;
+			}
+			v.speakerTokens.push_back( {static_cast<std::int64_t>( uintValue( word[0], 600'000)),
+									   static_cast<std::int64_t>( uintValue( word[1], 600'000)),
+									   static_cast<std::size_t>( uintValue( word[2], K_API_AUDIO_TEXT_LIMIT)),
+									   static_cast<std::size_t>( uintValue( word[3], K_API_AUDIO_TEXT_LIMIT)),
+									   static_cast<int>( uintValue( word[4], 7))}) ;
+		}
+	}
 	const auto &u = c.at( "usage") ; // presence付き観測値
 	v.usage.kind = static_cast<ApiAudioUsageKind>( uintValue( u.at( "kind"), 2)) ;
 	v.usage.priceApplicable = u.at( "applicable").get<bool>() ;
@@ -353,7 +444,7 @@ ApiAudioPriceSnapshot readPrice( const Json &p)
 	ApiAudioPriceSnapshot value ; // duration料金だけ
 	value.price.microPerMinute = uintValue( p.at( "rate"), 1'000'000'000) ;
 	value.source = p.at( "source").get<std::string>() ;
-	value.parser = static_cast<std::uint32_t>( uintValue( p.at( "parser"), 1)) ;
+	value.parser = static_cast<std::uint32_t>( uintValue( p.at( "parser"), 2)) ;
 	const auto &m = p.at( "meta") ; // 過去UTCは再取得しません
 	value.metadata.fetched = m.at( "fetched").get<std::int64_t>() ;
 	value.metadata.attempted = m.at( "attempted").get<std::int64_t>() ;
@@ -729,8 +820,9 @@ std::optional<ApiAudioPriceSnapshot> apiAudioPriceSnapshot( const ApiModelCatalo
  * @param[in] turns 全fileの音声cluster
  * @param[in] options 固定設定
  * @param[in] price 有効料金
- * @param[in] pcm 実測同一性
+ * @param[in] pcm 前処理前の正規化PCMの実測同一性
  * @param[in] stop 取消し
+ * @param[in] clearVoicePcmSha256 Geminiの前処理後PCMのSHA-256。前処理なしなら未設定
  * @return 全窓検証済みplan
  * @throws OperationError 不正/上限
  * @see koefude::makeApiAudioPlan
@@ -738,12 +830,19 @@ std::optional<ApiAudioPriceSnapshot> apiAudioPriceSnapshot( const ApiModelCatalo
 //------------------------------------------------------------------------------
 ApiAudioPlan makeApiAudioPlan( const AudioData &audio, std::span<const AsrSampleWindow> speech,
 							  std::span<const SpeakerTurn> turns, const EngineOptions &options,
-							  const ApiAudioPriceSnapshot &price, const DecodedPcmIdentity &pcm, std::stop_token stop)
+							  const ApiAudioPriceSnapshot &price, const DecodedPcmIdentity &pcm, std::stop_token stop,
+							  const std::optional<ApiTextDigest> clearVoicePcmSha256)
 {
 	ApiAudioPlan plan ; // 全窓完成後だけ返す所有値
+	const bool	 gemini = options.asrModel == AsrModel::GEMINI_AUDIO ; // 長い窓と語時刻の有無を固定する
 	plan.pcm = pcm ;
+	// 前処理を指定しているGeminiでは、処理済みPCMを確認していない要求を計画にしない
+	if( gemini && options.clearVoice != clearVoicePcmSha256.has_value()) {
+		invalid() ;
+	}
+	plan.clearVoicePcmSha256 = clearVoicePcmSha256 ;
 	plan.autoLanguage = options.autoLanguage ;
-	plan.diarization = options.diarization ;
+	plan.diarization = gemini || options.diarization ;
 	plan.speechFilter = options.speechFilter ;
 	plan.price = price ;
 	// 全fileをRAMへ展開せず、端点だけを有界に保持します
@@ -751,9 +850,18 @@ ApiAudioPlan makeApiAudioPlan( const AudioData &audio, std::span<const AsrSample
 	   turns.size() > K_MAXIMUM_SEGMENTS) {
 		invalid() ;
 	}
-	plan.version = options.asrProfile == AsrProfile::STANDARD ? 1 : 2 ;
+	plan.version = gemini ? K_GEMINI_AUDIO_PLAN : options.asrProfile == AsrProfile::STANDARD ? 1 : 2 ;
+	plan.geminiSpeakerDiarization = gemini ;
+	// Googleの話者番号には全録音の参照を使い、窓ごとの従来候補リストを作りません
+	if( plan.geminiSpeakerDiarization) {
+		plan.speakerReference.assign( turns.begin(), turns.end()) ;
+		turns = {} ;
+	}
 	// 文脈方式は短VADと話者境界を跨ぎ、元PCMの連続範囲を保ちます
-	if( plan.version == 2) {
+	if( plan.version != 1) {
+		const auto maximum = gemini ? K_API_AUDIO_WINDOW_SAMPLES : K_API_AUDIO_CONTEXT_SAMPLES ; // 送信上限sample
+		const auto targetLength = (gemini ? 480ULL : 90ULL) * K_SAMPLE_RATE ; // 境界探索目標sample
+		const auto minimum = (gemini ? 360ULL : 60ULL) * K_SAMPLE_RATE ; // 境界探索下限sample
 		std::vector<AsrSampleWindow> ranges( speech.begin(), speech.end()) ; // 有界な端点だけ
 		// VAD OFFは検出依存の空入力を全音声へ置き換えます
 		if( !options.speechFilter) {
@@ -794,10 +902,10 @@ ApiAudioPlan makeApiAudioPlan( const AudioData &audio, std::span<const AsrSample
 			checkCancelled( stop) ;
 			std::uint64_t end = last ; // 120秒以内の末尾はそのまま保持
 			// 長い残量だけで90秒近傍を探索します
-			if( last - offset > K_API_AUDIO_CONTEXT_SAMPLES) {
-				const auto	  low = offset + 60ULL * K_SAMPLE_RATE ; // 中間窓の最小
-				const auto	  high = offset + K_API_AUDIO_CONTEXT_SAMPLES ; // 探索最大
-				const auto	  target = offset + 90ULL * K_SAMPLE_RATE ; // 目標sample
+			if( last - offset > maximum) {
+				const auto	  low = offset + minimum ; // 中間窓の最小
+				const auto	  high = offset + maximum ; // 探索最大
+				const auto	  target = offset + targetLength ; // 目標sample
 				std::uint64_t distance = UINT64_MAX ; // gapなしならenergyへ進む
 				// 終端が候補最小より前のgapを飛ばします
 				while( gap < merged.size() && merged[gap].begin < low) {
@@ -848,8 +956,7 @@ ApiAudioPlan makeApiAudioPlan( const AudioData &audio, std::span<const AsrSample
 				}
 			}
 			// 録音時間の固定上限を作らず、件数予算と前進を保証します
-			if( plan.windows.size() >= K_MAXIMUM_SEGMENTS || end <= offset ||
-			   end - offset > K_API_AUDIO_CONTEXT_SAMPLES) {
+			if( plan.windows.size() >= K_MAXIMUM_SEGMENTS || end <= offset || end - offset > maximum) {
 				invalid() ;
 			}
 			plan.windows.push_back( {offset, end, {}}) ;
@@ -1040,8 +1147,7 @@ ApiAudioPlan makeApiAudioPlan( const AudioData &audio, std::span<const AsrSample
 	// 各atomを最大600秒だけ読み、超過時は静かな位置を既存splitterで選びます
 	for( const auto &atom : compact) {
 		std::uint64_t offset = atom.begin ; // このatom内の次sample
-		const auto	  cap =
-			   atom.speakers.size() > 1 ? 26ULL * K_SAMPLE_RATE : K_API_AUDIO_WINDOW_SAMPLES ; // 帰属別の上限
+		const auto cap = atom.speakers.size() > 1 ? 26ULL * K_SAMPLE_RATE : K_API_AUDIO_WINDOW_SAMPLES ; // 帰属別の上限
 		// 短縮済み窓を切り出して元sampleを一度だけ被覆します
 		while( offset < atom.end) {
 			checkCancelled( stop) ;
@@ -1121,6 +1227,7 @@ void validateApiAudioRecord( const ApiAudioRecord &r, const Transcript *source)
 		invalid() ;
 	}
 	std::size_t	  bytes = 0 ; // 保存本文の合計予算
+	std::size_t	  tokenCount = 0 ; // Geminiの全prefixで保存する単語時刻の件数
 	std::uint64_t attempted = 0 ; // 観測送信量の照合
 	// 完全prefixと最大一失敗だけを許可します
 	for( std::size_t i = 0; i < r.chunks.size(); ++i) {
@@ -1136,6 +1243,58 @@ void validateApiAudioRecord( const ApiAudioRecord &r, const Transcript *source)
 			invalid() ;
 		}
 		static_cast<void>( toWide( c.text)) ;
+		if( c.coverageWarning && (r.plan.version != K_GEMINI_AUDIO_PLAN || !c.complete || c.tokens.empty())) {
+			invalid() ;
+		}
+		// 語時刻を履歴に入れる前に窓と本文への対応を確認します
+		if( !c.tokens.empty()) {
+			if( r.plan.version != K_GEMINI_AUDIO_PLAN || !c.complete ||
+			   c.tokens.size() > K_MAXIMUM_ASR_TOKENS - tokenCount) {
+				invalid() ;
+			}
+			tokenCount += c.tokens.size() ;
+			std::int64_t previousEnd = 0 ; // 直前に確認した語の相対ms終端
+			std::size_t	 previousByte = 0 ; // 同一本文中の直前終端
+			const auto length = static_cast<std::int64_t>( (r.plan.windows[i].end - r.plan.windows[i].begin + 15) / 16) ;
+			for( const auto &token : c.tokens) {
+				if( token.startMs < previousEnd || token.endMs <= token.startMs || token.endMs > length ||
+				   token.textEnd <= previousByte || token.textEnd > c.text.size() || !token.canSplitAfter ||
+				   (token.textEnd < c.text.size() &&
+					(static_cast<unsigned char>( c.text[token.textEnd]) & 0xc0U) == 0x80U)) {
+					invalid() ;
+				}
+				previousEnd = token.endMs ;
+				previousByte = token.textEnd ;
+			}
+			if( previousByte != c.text.size()) {
+				invalid() ;
+			}
+		}
+		// 話者付きの語にも、UTF-8境界・窓内時刻・前進と総件数を要求します
+		if( !c.speakerTokens.empty()) {
+			if( !r.plan.geminiSpeakerDiarization || !c.complete ||
+			   c.speakerTokens.size() > K_MAXIMUM_ASR_TOKENS - tokenCount) {
+				invalid() ;
+			}
+			tokenCount += c.speakerTokens.size() ;
+			std::int64_t lastTime = 0 ; // 直前の語の窓内終了ms
+			std::size_t	 lastByte = 0 ; // 直前の語のUTF-8終端
+			const auto length = static_cast<std::int64_t>( (r.plan.windows[i].end - r.plan.windows[i].begin + 15) / 16) ;
+			// 部分的な欠落は許容しますが、重複や時刻の逆転は保存しません
+			for( const auto &word : c.speakerTokens) {
+				// 終端を確認してから本文の境界を参照します
+				if( word.startMs < lastTime || word.endMs <= word.startMs || word.endMs > length ||
+				   word.textBegin < lastByte || word.textEnd <= word.textBegin || word.textEnd > c.text.size() ||
+				   word.speaker < 0 || word.speaker > 7 ||
+				   (static_cast<unsigned char>( c.text[word.textBegin]) & 0xc0U) == 0x80U ||
+				   (word.textEnd < c.text.size() &&
+					(static_cast<unsigned char>( c.text[word.textEnd]) & 0xc0U) == 0x80U)) {
+					invalid() ;
+				}
+				lastTime = word.endMs ;
+				lastByte = word.textEnd ;
+			}
+		}
 		// codecへ直接渡された値にもHTTP parserと同じ言語上限を適用します
 		if( c.languages) {
 			if( c.languages->size() > 32) {
@@ -1212,8 +1371,8 @@ void validateApiAudioRecord( const ApiAudioRecord &r, const Transcript *source)
 			   a.completeEnd < a.startIndex || a.completeEnd > apiAudioCompletePrefix( r) ||
 			   static_cast<unsigned>( a.terminal) > 7 || static_cast<unsigned>( a.error) > 13 ||
 			   !a.price.price.microPerMinute || *a.price.price.microPerMinute > 1'000'000'000 ||
-			   a.price.source != r.plan.price.source || a.price.parser != 1 || a.price.metadata.fetched <= 0 ||
-			   a.price.metadata.attempted < 0 || a.price.metadata.http > 599 ||
+			   a.price.source != r.plan.price.source || a.price.parser != r.plan.price.parser ||
+			   a.price.metadata.fetched <= 0 || a.price.metadata.attempted < 0 || a.price.metadata.http > 599 ||
 			   (i && a.parentSourceSha != previousSha) || (i + 1 < r.attempts.size() && apiAudioActive( a.terminal))) {
 				invalid() ;
 			}
@@ -1228,7 +1387,8 @@ void validateApiAudioRecord( const ApiAudioRecord &r, const Transcript *source)
 			if( a.failure) {
 				const auto &f = *a.failure ; // 過去失敗chunk
 				if( f.index != a.completeEnd || f.index >= r.plan.windows.size() || f.complete || !f.text.empty() ||
-				   f.http > 599 || static_cast<unsigned>( f.billing) > 3 || static_cast<unsigned>( f.modelReport) > 2 ||
+				   !f.tokens.empty() || !f.speakerTokens.empty() || f.coverageWarning || f.http > 599 ||
+				   static_cast<unsigned>( f.billing) > 3 || static_cast<unsigned>( f.modelReport) > 2 ||
 				   static_cast<unsigned>( f.httpError) > 7 || static_cast<unsigned>( f.usage.kind) > 2 ||
 				   (f.languages && f.languages->size() > 32) ||
 				   (f.usage.inputTokens && *f.usage.inputTokens > 1'000'000'000) ||
@@ -1270,27 +1430,20 @@ void validateApiAudioRecord( const ApiAudioRecord &r, const Transcript *source)
 		}
 	}
 	// 元本文があるときだけ全field SHAとPCM同一性を照合します
-	if( source &&
-	   (source->asrModel != AsrModel::OPEN_AI_AUDIO || !source->pcmIdentity ||
-		(source->asrProfile != AsrProfile::QUALITY && source->asrProfile != AsrProfile::STANDARD) || source->usedGpu ||
-		source->cpuRetried || *source->pcmIdentity != r.plan.pcm || fingerprintReadingSource( *source) != r.sourceSha)) {
+	if( source && (source->asrModel !=
+					  (r.plan.version == K_GEMINI_AUDIO_PLAN ? AsrModel::GEMINI_AUDIO : AsrModel::OPEN_AI_AUDIO) ||
+				  !source->pcmIdentity ||
+				  (source->asrProfile != AsrProfile::QUALITY &&
+				   (source->asrProfile != AsrProfile::STANDARD || r.plan.version == K_GEMINI_AUDIO_PLAN)) ||
+				  source->usedGpu || source->cpuRetried || *source->pcmIdentity != r.plan.pcm ||
+				  fingerprintReadingSource( *source) != r.sourceSha)) {
 		invalid() ;
 	}
 	// 保存済み本文は同じ完全応答prefixの区間組立てと一致する必要があります
 	if( source) {
-		std::vector<TextSegment> segments ; // API語時刻なしの送信範囲だけ
-		// 完全textを一度だけ元窓へ戻し、別本文の移植を拒否します
-		for( std::size_t i = 0; i < r.chunks.size(); ++i) {
-			const auto &c = r.chunks[i] ; // 同じindexの完全/失敗値
-			// 空応答と失敗は表示行を生成しません
-			if( c.complete && !c.text.empty()) {
-				const auto &w = r.plan.windows[i] ; // 固定元窓
-				segments.push_back(
-					{static_cast<std::int64_t>( w.begin / 16), static_cast<std::int64_t>( (w.end + 15) / 16), c.text}) ;
-			}
-		}
 		auto expected = *source ; // 表示名は既存fingerprintの対象外
-		expected.lines = assembleApiAudioTranscript( r, source->speakerTurns) ;
+		expected.lines = assembleApiAudioTranscript( r, source->speakerTurns,
+													r.plan.geminiSpeakerDiarization ? &expected.speakerTurns : nullptr) ;
 		if( fingerprintReadingSource( expected) != r.sourceSha) {
 			invalid() ;
 		}
@@ -1376,11 +1529,12 @@ ApiAudioRecord decodeApiAudioRecord( std::string_view body)
 		}
 		const auto &p = j.at( "plan") ; // 固定plan構造
 		// API語時刻や任意modelの保存値へ読み替えません
-		if( (p.at( "version") != 1 && p.at( "version") != 2) || p.at( "model") != std::string( K_API_AUDIO_MODEL) ||
-		   p.at( "basis") != "LocalAudioWindow") {
+		r.plan.version = static_cast<std::uint32_t>( uintValue( p.at( "version"), K_GEMINI_AUDIO_PLAN)) ;
+		const bool gemini = r.plan.version == K_GEMINI_AUDIO_PLAN ; // 保存されたproviderが正本
+		if( p.at( "model") != std::string( gemini ? K_GEMINI_AUDIO_MODEL : K_API_AUDIO_MODEL) ||
+		   p.at( "basis") != (gemini ? "GeminiWordUtf8" : "LocalAudioWindow")) {
 			invalid() ;
 		}
-		r.plan.version = static_cast<std::uint32_t>( uintValue( p.at( "version"), 2)) ;
 		// 新方式の固定定数を未知設定へ読み替えません
 		if( r.plan.version == 2 &&
 		   (p.at( "method") != "Context90" || uintValue( p.at( "target_samples")) != 90ULL * K_SAMPLE_RATE ||
@@ -1397,6 +1551,37 @@ ApiAudioRecord decodeApiAudioRecord( std::string_view body)
 		r.plan.pcm.pcmSha256 = pcm.at( "sha").get<ApiTextDigest>() ;
 		r.plan.autoLanguage = p.at( "auto").get<bool>() ;
 		r.plan.diarization = p.at( "diarization").get<bool>() ;
+		r.plan.geminiSpeakerDiarization = p.value( "gemini_diarization", false) ;
+		// 前処理の記録がない旧計画は元の音声で続きを処理する
+		if( p.contains( "clear_voice_pcm_sha256")) {
+			const auto &storedDigest = p.at( "clear_voice_pcm_sha256") ; // 前処理後の検証前SHA-256
+			auto	   &digest = r.plan.clearVoicePcmSha256.emplace() ; // 要素を範囲検証して復元するSHA-256
+			// 要素数の違う配列を照合値に変換しない
+			if( !storedDigest.is_array() || storedDigest.size() != digest.size()) {
+				invalid() ;
+			}
+			// 全要素をunsigned八bitの範囲で読む
+			for( std::size_t i = 0; i < digest.size(); ++i) {
+				digest[i] = static_cast<std::uint8_t>( uintValue( storedDigest[i], UINT8_MAX)) ;
+			}
+		}
+		// 新方式だけに録音全体のPC内参照を要求します
+		if( r.plan.geminiSpeakerDiarization) {
+			const auto &reference = p.at( "speaker_reference") ; // 元録音基準の検証前区間
+			// 照合範囲の件数を制限してから復元します
+			if( !reference.is_array() || reference.size() > K_MAXIMUM_SEGMENTS) {
+				invalid() ;
+			}
+			// 時刻2値とPC内の話者IDを保存順で保持します
+			for( const auto &turn : reference) {
+				if( !turn.is_array() || turn.size() != 3) {
+					invalid() ;
+				}
+				r.plan.speakerReference.push_back( {static_cast<std::int64_t>( uintValue( turn[0], K_MAXIMUM_TIMELINE_MS)),
+												   static_cast<std::int64_t>( uintValue( turn[1], K_MAXIMUM_TIMELINE_MS)),
+												   static_cast<int>( uintValue( turn[2], K_MAXIMUM_SEGMENTS - 1))}) ;
+			}
+		}
 		r.plan.speechFilter = p.at( "vad").get<bool>() ;
 		r.plan.sendSamples = uintValue( p.at( "send_samples")) ;
 		r.plan.estimateMicroUsd = uintValue( p.at( "estimate")) ;
@@ -1406,7 +1591,7 @@ ApiAudioRecord decodeApiAudioRecord( std::string_view body)
 			r.plan.price.price.microPerMinute = uintValue( price.at( "rate"), 1'000'000'000) ;
 		}
 		r.plan.price.source = price.at( "source").get<std::string>() ;
-		r.plan.price.parser = static_cast<std::uint32_t>( uintValue( price.at( "parser"), 1)) ;
+		r.plan.price.parser = static_cast<std::uint32_t>( uintValue( price.at( "parser"), 2)) ;
 		const auto &m = price.at( "meta") ; // 時計は新規作成せず過去のUTCだけ復元
 		r.plan.price.metadata.fetched = m.at( "fetched").get<std::int64_t>() ;
 		r.plan.price.metadata.attempted = m.at( "attempted").get<std::int64_t>() ;
@@ -1708,12 +1893,18 @@ bool validApiAudioTransition( const ApiAudioRecord &old, const ApiAudioRecord &n
  * @brief 完全応答を各窓へ一度だけ組み立てます
  * @param[in] r 同じplan/prefix
  * @param[in] turns 全fileの音響turn
+ * @param[out] nativeTurns Google話者分離による表示区間の保存先。NULLは不要
  * @return 本文未分配の原文行
  * @see koefude::assembleApiAudioTranscript
  */
 //------------------------------------------------------------------------------
-std::vector<TranscriptLine> assembleApiAudioTranscript( const ApiAudioRecord &r, std::span<const SpeakerTurn> turns)
+std::vector<TranscriptLine> assembleApiAudioTranscript( const ApiAudioRecord &r, std::span<const SpeakerTurn> turns,
+													   std::vector<SpeakerTurn> *nativeTurns)
 {
+	// Google話者のある保存計画だけ、録音全体の番号照合を使います
+	if( r.plan.geminiSpeakerDiarization) {
+		return assembleGeminiSpeakerTranscript( r, nativeTurns) ;
+	}
 	std::vector<TextSegment> segments ; // 語時刻を持たない窓単位本文
 	std::vector<std::size_t> indices ; // 非空本文とplan窓の一意対応
 	// 空応答も保存prefixへ残し、表示行だけ省略します
@@ -1724,6 +1915,16 @@ std::vector<TranscriptLine> assembleApiAudioTranscript( const ApiAudioRecord &r,
 			const auto &w = r.plan.windows[i] ; // API語時刻ではない送信範囲
 			segments.push_back(
 				{static_cast<std::int64_t>( w.begin / 16), static_cast<std::int64_t>( (w.end + 15) / 16), c.text}) ;
+			// Googleの相対時刻を元録音へ戻し、時刻を持たない本文は中立にします
+			if( r.plan.version == K_GEMINI_AUDIO_PLAN) {
+				auto &segment = segments.back() ; // この窓だけの所有本文
+				segment.strictAttribution = true ;
+				segment.tokens = c.tokens ;
+				for( auto &token : segment.tokens) {
+					token.startMs += segment.startMs ;
+					token.endMs += segment.startMs ;
+				}
+			}
 			indices.push_back( i) ;
 		}
 	}

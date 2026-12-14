@@ -6,7 +6,7 @@
  *
  * @file chat_document.h
  * @brief 同一話者をまとめた色付きチャット表示を宣言します
- * @version 1.1.0
+ * @version 1.3.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -32,6 +32,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.0.0 Shunji Ogawa 2026/11/17 ADR1447の任意録音開始時刻と連続話者見出しを接続
  * 1.1.0 Shunji Ogawa 2026/11/17 ADR1448の録音開始時刻対応版1.1.0へ版を整合
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の表示要求に原文置換の版を追加
  * </pre>
  */
 
@@ -135,13 +136,15 @@ struct ChatDocumentRequest {
 	std::shared_ptr<const ApiAudioRecord>			   speakerAudio ;
 	/// 原文identityから独立した任意の録音開始分（0..1439）
 	std::optional<std::uint16_t>					   recordingStartMinutes ;
+	/// 使用した原文置換の不変の版
+	std::shared_ptr<const TranscriptReplacements>	   replacements ;
 
 	//------------------------------------------------------------------------------
 	/**
 	 * @brief 表示要求の重複抑止・文書受領に使う条件を比較します
 	 * @param[in] other 比較する表示要求。呼出し中だけの読取り借用で、保持しません
 	 * @return historyId/display、UTF-16のheading、filter、widthTwips（twip）、language、任意の開始分、
-	 * 四表示flagが同じで、八shared_ptrの保持pointerもすべて一致すればtrue。それ以外はfalseです
+	 * 四表示flagが同じで、九shared_ptrの保持pointerもすべて一致すればtrue。それ以外はfalseです
 	 * 両者の空pointerも一致として扱います。文書の構築・保存成功を返す関数ではありません
 	 * @note shared_ptrはget()のpointerだけを比較し、参照先の本文・recordの深い同値を調べません
 	 * 同じpointerでも別control blockなら等しくなり、同じcontrol blockでも別alias pointerなら異なります

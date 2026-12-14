@@ -6,7 +6,7 @@
  *
  * @file settings_window.h
  * @brief 既存推論設定の未適用値とAPI設定childを一つのtab画面へ配置します
- * @version 1.2.0
+ * @version 1.3.0
  * @date 2026/11/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -33,6 +33,11 @@
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1459の従来方式を話者方式の先頭へ移動
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGemini選択と独立したAPIキー設定を接続
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1471の保存チェックを資格情報の読込・操作結果へ同期
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1472の音声APIラベル背景を統一し定周期の再描画を抑制
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGeminiの話者タブに固定の自動方式を表示
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGeminiのクリアボイス設定を有効化
  * </pre>
  */
 
@@ -62,7 +67,12 @@
 
 #include <commctrl.h>
 
+#include <cstddef>
+
 #include <functional>
+
+#include <string>
+#include <string_view>
 
 #include <utility>
 
@@ -104,6 +114,40 @@ class SettingsWindow final {
 		}
 	}
 
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief Googleの資格情報操作を同じjob workerへ渡すcallbackを受け取ります
+	 * @param[in] submit 明示登録・削除を受け付けるmainの同期callback
+	 */
+	//------------------------------------------------------------------------------
+	void setGeminiSubmit( std::function<void( ApiTextCorrectionJobRequest)> submit)
+	{
+		geminiSubmit_ = std::move( submit) ;
+	}
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 秘密を持たないworkerの資格情報状態だけを表示します
+	 * @param[in] ready PC内で文字起こしに使用するキーを保持している場合true
+	 * @param[in] persisted 現在ユーザーの資格情報に保存済みの場合true
+	 * @param[in] busy 既存キーの照会または操作の終端待ちの場合true
+	 * @param[in] failed キーの読込または操作が失敗した場合true
+	 */
+	//------------------------------------------------------------------------------
+	void setGeminiKeyState( bool ready, bool persisted, bool busy, bool failed)
+	{
+		geminiReady_ = ready ;
+		geminiPersisted_ = persisted ;
+		geminiBusy_ = busy ;
+		geminiFailed_ = failed ;
+		// 表示中の操作結果だけを反映し、処理中や失敗時は利用者が選んだ値を保ちます
+		if( opened_) {
+			// 読込・登録・削除の成功時に、資格情報の状態をチェックへ反映します
+			if( !busy && !failed) {
+				CheckDlgButton( window_, IDC_GEMINI_PERSIST, persisted ? BST_CHECKED : BST_UNCHECKED) ;
+			}
+			updateGeminiControls() ;
+		}
+	}
 	//------------------------------------------------------------------------------
 	/**
 	 * @brief 未適用値を現在設定から開始します
@@ -174,6 +218,9 @@ class SettingsWindow final {
 		}
 
 		populate() ;
+		SendMessageW( item( IDC_GEMINI_KEY), EM_SETLIMITTEXT, 2048, 0) ;
+		SetDlgItemTextW( window_, IDC_GEMINI_KEY, L"") ;
+		CheckDlgButton( window_, IDC_GEMINI_PERSIST, geminiPersisted_ ? BST_CHECKED : BST_UNCHECKED) ;
 
 		TabCtrl_SetCurSel( item( IDC_SETTINGS_TABS), 0) ;
 
@@ -210,6 +257,7 @@ class SettingsWindow final {
 			api_.closeSettingsPage() ;
 		}
 
+		SetDlgItemTextW( window_, IDC_GEMINI_KEY, L"") ;
 		api_.closeAudioMetadata() ;
 
 		audioVisited_ = false ;
@@ -239,11 +287,9 @@ class SettingsWindow final {
 
 		locked_ = locked ;
 
-		// 同じ有限controlsだけを固定し、結果閲覧は止めません
+		// 方式や品質に依存する欄はconstrainとupdateApplyで最終状態だけを設定します
 
-		for( const int id : {IDC_ASR_MODEL, IDC_ASR_PROFILE, IDC_BACKEND, IDC_DIARIZE,
-
-							IDC_SETTINGS_METHOD, IDC_SPEECH_FILTER, IDC_CLEAR_VOICE}) {
+		for( const int id : {IDC_ASR_MODEL, IDC_DIARIZE, IDC_SETTINGS_METHOD, IDC_SPEECH_FILTER}) {
 
 			EnableWindow( item( id), !locked && !localBusy_) ;
 		}
@@ -473,7 +519,8 @@ class SettingsWindow final {
 
 		const bool audio =
 
-			definition.engine == AsrEngine::OPEN_AI_TRANSCRIPTIONS ; // APIではGPU選択なし
+			(definition.engine == AsrEngine::OPEN_AI_TRANSCRIPTIONS ||
+			 definition.engine == AsrEngine::GEMINI_TRANSCRIPTIONS) ; // APIではGPU選択なし
 
 		EnableWindow( item( IDC_BACKEND), !locked_ && !localBusy_ && !cpu && !audio) ;
 
@@ -481,9 +528,15 @@ class SettingsWindow final {
 
 					 !locked_ && !localBusy_ && SendMessageW( item( IDC_ASR_PROFILE), CB_GETCOUNT, 0, 0) > 1) ;
 
-		SendMessageW( item( IDC_LANGUAGE), CB_SETCURSEL, 0, 0) ;
-
-		SendMessageW( item( IDC_BACKEND), CB_SETCURSEL, cpu ? 1 : preferredBackend_, 0) ;
+		// 日本語固定の表示を、選択が変わったときだけ元へ戻します
+		if( SendMessageW( item( IDC_LANGUAGE), CB_GETCURSEL, 0, 0) != 0) {
+			SendMessageW( item( IDC_LANGUAGE), CB_SETCURSEL, 0, 0) ;
+		}
+		const auto backend = cpu ? 1 : preferredBackend_ ; // CPU専用方式の表示または保存済みの選好
+		// 同じ実行方式を定周期で再選択すると、選択表示の描画が繰り返されます
+		if( SendMessageW( item( IDC_BACKEND), CB_GETCURSEL, 0, 0) != backend) {
+			SendMessageW( item( IDC_BACKEND), CB_SETCURSEL, backend, 0) ;
+		}
 	}
 
 	//------------------------------------------------------------------------------
@@ -571,6 +624,7 @@ class SettingsWindow final {
 								std::pair{IDC_SETTINGS_COUNT_LABEL, IDS_ACCESS_COUNT},
 
 								std::pair{IDC_SETTINGS_METHOD_LABEL, IDS_SETTINGS_METHOD},
+								std::pair{IDC_GEMINI_SPEAKER_NOTE, IDS_GEMINI_SPEAKER_NOTE},
 
 								std::pair{IDC_DIARIZE, IDS_DIARIZE},
 
@@ -718,6 +772,7 @@ class SettingsWindow final {
 			return ;
 		}
 		readDraft() ;
+		updateGeminiControls() ;
 		// Nemotron 3は常に自動推定します。旧方式の人数選択は保持します
 		EnableWindow( item( IDC_COUNT), !locked_ && !localBusy_ && draft_.speakerMethod != SpeakerMethod::NEMOTRON_3) ;
 		EnableWindow( item( IDC_CLEAR_VOICE), !locked_ && !localBusy_ && draft_.asrModel != AsrModel::OPEN_AI_AUDIO) ;
@@ -776,6 +831,7 @@ class SettingsWindow final {
 	{
 
 		const int		 tab = TabCtrl_GetCurSel( item( IDC_SETTINGS_TABS)) ; // 現選択
+		const bool		 gemini = draft_.asrModel == AsrModel::GEMINI_AUDIO ; // 話者タブに固定方式だけを表示する
 
 		const std::array groups{std::pair{IDC_SETTINGS_UI_LABEL, 0},
 
@@ -816,8 +872,9 @@ class SettingsWindow final {
 
 		for( const auto &[id, page] : groups) {
 
-			ShowWindow( item( id), page == tab ? SW_SHOWNA : SW_HIDE) ;
+			ShowWindow( item( id), page == tab && (page != 2 || !gemini) ? SW_SHOWNA : SW_HIDE) ;
 		}
+		showAudioControl( IDC_GEMINI_SPEAKER_NOTE, tab == 2 && gemini) ;
 
 		// 一般tabを開くだけでmetadata GETを追加しません
 
@@ -852,6 +909,8 @@ class SettingsWindow final {
 
 	{
 
+		const bool gemini = TabCtrl_GetCurSel( item( IDC_SETTINGS_TABS)) == 1 &&
+							draft_.asrModel == AsrModel::GEMINI_AUDIO ; // Google用の設定欄
 		const bool visible = TabCtrl_GetCurSel( item( IDC_SETTINGS_TABS)) == 1 &&
 
 							 draft_.asrModel == AsrModel::OPEN_AI_AUDIO ;
@@ -860,12 +919,22 @@ class SettingsWindow final {
 
 		for( const auto id : {IDC_AUDIO_INFO, IDC_AUDIO_REFRESH, IDC_AUDIO_KEYS}) {
 
-			ShowWindow( item( id), visible ? SW_SHOWNA : SW_HIDE) ;
+			showAudioControl( id, visible || (gemini && id == IDC_AUDIO_INFO)) ;
+		}
+
+		// Googleの価格は公表概算を表示し、設定を開く操作から通信しません
+		if( gemini) {
+			setAudioControlText( IDC_AUDIO_INFO, resource( IDS_GEMINI_NOTICE)) ;
+			return ;
+		}
+		// 非表示のタブやPC内のモデルでは、OpenAIの表示文を作り直しません
+		if( !visible) {
+			return ;
 		}
 
 		// API構成を明示表示した一sessionだけmetadata取得を許可します
 
-		if( visible && !audioVisited_) {
+		if( !audioVisited_) {
 
 			audioVisited_ = true ;
 
@@ -918,11 +987,11 @@ class SettingsWindow final {
 
 		text += L"\r\nhttps://developers.openai.com/api/docs/pricing.md" ;
 
-		SetDlgItemTextW( window_, IDC_AUDIO_INFO, text.c_str()) ;
+		setAudioControlText( IDC_AUDIO_INFO, text) ;
 
-		SetDlgItemTextW( window_, IDC_AUDIO_KEYS, resource( IDS_AUDIO_KEY_SHARED).c_str()) ;
+		setAudioControlText( IDC_AUDIO_KEYS, resource( IDS_AUDIO_KEY_SHARED)) ;
 
-		SetDlgItemTextW( window_, IDC_AUDIO_REFRESH, resource( IDS_AUDIO_REFRESH).c_str()) ;
+		setAudioControlText( IDC_AUDIO_REFRESH, resource( IDS_AUDIO_REFRESH)) ;
 
 		EnableWindow( item( IDC_AUDIO_REFRESH), !locked_ && !api_.busy()) ;
 	}
@@ -1004,15 +1073,22 @@ class SettingsWindow final {
 		place( IDC_SETTINGS_UPDATE, 24, 100, width - 56, 28) ;
 		place( IDC_SETTINGS_UPDATE_NOTE, 24, 138, width - 56, 112) ;
 		place( IDC_DIARIZE, 24, 50, width - 56, 28) ;
+		place( IDC_GEMINI_SPEAKER_NOTE, 24, 52, width - 56, 56) ;
 
 		place( IDC_SPEECH_FILTER, 24, 230, width - 56, 28) ;
 		place( IDC_CLEAR_VOICE, 24, 262, width - 56, 28) ;
 
-		place( IDC_AUDIO_INFO, 24, 320, width - 56, 170) ;
+		place( IDC_AUDIO_INFO, 24, 320, width - 56, draft_.asrModel == AsrModel::GEMINI_AUDIO ? 82 : 170) ;
 
 		place( IDC_AUDIO_REFRESH, 24, 502, 240, 28) ;
 
 		place( IDC_AUDIO_KEYS, 280, 502, width - 312, 28) ;
+		place( IDC_GEMINI_KEY_LABEL, 24, 414, 146, 24) ;
+		place( IDC_GEMINI_KEY, 174, 411, width - 208, 26) ;
+		place( IDC_GEMINI_PERSIST, 174, 443, width - 208, 24) ;
+		place( IDC_GEMINI_REGISTER, 24, 476, 145, 28) ;
+		place( IDC_GEMINI_ERASE, 174, 476, 145, 28) ;
+		place( IDC_GEMINI_STATE, 24, 510, width - 56, 42) ;
 
 		// 実API childをtabのclient内へ配置し、適用buttonを二重に置きません
 
@@ -1103,7 +1179,8 @@ class SettingsWindow final {
 
 				   id == IDC_SETTINGS_BACKEND_LABEL || id == IDC_SETTINGS_LANGUAGE_LABEL ||
 
-				   id == IDC_SETTINGS_COUNT_LABEL || id == IDC_SETTINGS_METHOD_LABEL) {
+				   id == IDC_SETTINGS_COUNT_LABEL || id == IDC_SETTINGS_METHOD_LABEL || id == IDC_GEMINI_SPEAKER_NOTE ||
+				   id == IDC_AUDIO_INFO || id == IDC_GEMINI_KEY_LABEL || id == IDC_GEMINI_STATE) {
 
 					return reinterpret_cast<INT_PTR>( TabPageBackground::label(
 
@@ -1205,7 +1282,7 @@ class SettingsWindow final {
 
 					self->profiles() ;
 
-					self->audioMetadata() ;
+					self->layout() ;
 
 				} else if( id == IDC_ASR_PROFILE && HIWORD(wparam) == CBN_SELCHANGE) {
 
@@ -1240,6 +1317,8 @@ class SettingsWindow final {
 
 					self->selectTab() ;
 
+				} else if( (id == IDC_GEMINI_REGISTER || id == IDC_GEMINI_ERASE) && HIWORD(wparam) == BN_CLICKED) {
+					self->submitGeminiKey( id == IDC_GEMINI_ERASE) ;
 				} else if( id == IDC_SETTINGS_APPLY) {
 
 					// 一回の明示Applyだけが次jobの値を確定します
@@ -1274,6 +1353,123 @@ class SettingsWindow final {
 		return FALSE ;
 	}
 
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 音声API設定欄を表示状態が変わる場合だけ切り替えます
+	 * @param[in] id 所有dialogに存在する音声API欄のcontrol ID
+	 * @param[in] visible 選択中のタブとモデルに属する場合true
+	 * @note 親が非表示の間も各control自身の表示指定と照合します
+	 */
+	//------------------------------------------------------------------------------
+	void showAudioControl( int id, bool visible)
+	{
+		const auto control = item( id) ; // 同じ設定dialogの子control
+		const bool wasVisible = (GetWindowLongPtrW( control, GWL_STYLE) & WS_VISIBLE) != 0 ;
+		// 無変更なら表示し直さず、親の再描画やフォーカス変更を発生させません
+		if( visible != wasVisible) {
+			ShowWindow( control, visible ? SW_SHOWNA : SW_HIDE) ;
+		}
+	}
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 音声APIの公開ラベルまたはボタン文言を、表示内容が変わる場合だけ書き換えます
+	 * @param[in] id 所有dialogの公開ラベルまたはボタンのcontrol ID
+	 * @param[in] text 現在の状態を示すNUL終端付きの公開文言
+	 * @pre キー入力等の秘密を持つcontrolは対象にしません
+	 */
+	//------------------------------------------------------------------------------
+	void setAudioControlText( int id, const std::wstring &text)
+	{
+		const auto control = item( id) ; // 表示専用の子control
+		const int  length = GetWindowTextLengthW( control) ; // 現在表示中のUTF-16 code unit数
+		// 同じ長さの場合は内容を比較し、同じ文言を定周期で再描画しません
+		if( static_cast<std::size_t>( length) == text.size()) {
+			std::wstring current( text.size() + 1, L'\0') ; // NULを含む取得用buffer
+			const auto	 copied = GetWindowTextW( control, current.data(), length + 1) ; // NULを除く取得数
+			// 同じ表示内容なら標準controlへWM_SETTEXTを送信しません
+			if( std::wstring_view( current.data(), static_cast<std::size_t>( copied)) == text) {
+				return ;
+			}
+		}
+		SetWindowTextW( control, text.c_str()) ;
+	}
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 選択したモデルと秘密以外の状態でGoogle資格情報の欄を更新します
+	 */
+	//------------------------------------------------------------------------------
+	void updateGeminiControls()
+	{
+		const bool visible = TabCtrl_GetCurSel( item( IDC_SETTINGS_TABS)) == 1 &&
+							 draft_.asrModel == AsrModel::GEMINI_AUDIO ; // Googleを選択した文字起こしtab
+		for( auto id : {IDC_GEMINI_KEY_LABEL, IDC_GEMINI_KEY, IDC_GEMINI_PERSIST, IDC_GEMINI_REGISTER, IDC_GEMINI_ERASE,
+					   IDC_GEMINI_STATE}) {
+			showAudioControl( id, visible) ;
+		}
+		if( !visible) {
+			return ;
+		}
+		// 既存キーがある場合は、入力欄がキーの置き換え用であることをボタンでも示します
+		for( auto [id, label] :
+			{std::pair{IDC_GEMINI_KEY_LABEL, IDS_GEMINI_KEY_LABEL}, std::pair{IDC_GEMINI_PERSIST, IDS_GEMINI_PERSIST},
+			 std::pair{IDC_GEMINI_REGISTER, geminiReady_ ? IDS_GEMINI_REPLACE : IDS_GEMINI_REGISTER},
+			 std::pair{IDC_GEMINI_ERASE, IDS_GEMINI_ERASE}}) {
+			setAudioControlText( id, resource( label)) ;
+		}
+		const bool available = !locked_ && !localBusy_ && !geminiBusy_ && static_cast<bool>( geminiSubmit_) ;
+		// 同じ操作の結果を待つ間はキー入力と保存方式の変更を止めます
+		for( auto id : {IDC_GEMINI_KEY, IDC_GEMINI_PERSIST}) {
+			EnableWindow( item( id), available) ;
+		}
+		EnableWindow( item( IDC_GEMINI_REGISTER), available && GetWindowTextLengthW( item( IDC_GEMINI_KEY)) > 0) ;
+		EnableWindow( item( IDC_GEMINI_ERASE), available && geminiReady_) ;
+		const auto notice = geminiBusy_		   ? IDS_GEMINI_KEY_BUSY
+							: geminiFailed_	   ? IDS_GEMINI_KEY_ERROR
+							: !geminiReady_	   ? IDS_GEMINI_KEY_MISSING
+							: geminiPersisted_ ? IDS_GEMINI_KEY_SAVED
+											   : IDS_GEMINI_KEY_SESSION ; // 秘密を含まない状態
+		setAudioControlText( IDC_GEMINI_STATE, resource( notice)) ;
+	}
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 入力したGoogleのキーを秘密ownerでworkerへ一度だけ移します
+	 * @param[in] erase trueなら同じGoogleの資格情報を削除します
+	 */
+	//------------------------------------------------------------------------------
+	void submitGeminiKey( bool erase)
+	{
+		if( !opened_ || !geminiSubmit_ || !IsWindowEnabled( item( erase ? IDC_GEMINI_ERASE : IDC_GEMINI_REGISTER))) {
+			return ;
+		}
+		ApiTextCorrectionJobRequest request ; // 原文やファイル名を所有しない資格情報操作
+		request.geminiKey = true ;
+		request.action = erase ? ApiTextAction::ERASE_KEY : ApiTextAction::SET_KEY ;
+		request.persistKey = IsDlgButtonChecked( window_, IDC_GEMINI_PERSIST) == BST_CHECKED ;
+		if( !erase) {
+			std::array<wchar_t, 2049> input{} ; // copyはworkerへ移譲するまでだけ
+			GetDlgItemTextW( window_, IDC_GEMINI_KEY, input.data(), static_cast<int>( input.size())) ;
+			try {
+				request.secret = std::make_shared<ApiKeySecret>( toUtf8( input.data())) ;
+			} catch( ...) {
+				SecureZeroMemory( input.data(), sizeof(input)) ;
+				throw ;
+			}
+			SecureZeroMemory( input.data(), sizeof(input)) ;
+		}
+		geminiSubmit_( std::move( request)) ;
+		SetDlgItemTextW( window_, IDC_GEMINI_KEY, L"") ;
+	}
+
+	/// Google用資格情報のworker受付。UIでは資格情報ストアを開かない
+	std::function<void( ApiTextCorrectionJobRequest)>	   geminiSubmit_ ;
+	/// Google用キーの存在だけ
+	bool												   geminiReady_ = false ;
+	/// 現在のWindowsユーザーへ保存されているか
+	bool												   geminiPersisted_ = false ;
+	/// Google資格情報操作のACK待ち
+	bool												   geminiBusy_ = false ;
+	/// 直近のGoogle資格情報操作のエラー
+	bool												   geminiFailed_ = false ;
 	/// MainWindowが先に作成し後に解放するcontroller
 	ApiTextCorrectionWindow								  &api_ ;
 

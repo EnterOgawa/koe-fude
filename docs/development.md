@@ -1,6 +1,6 @@
 # 製品ソースのビルド
 
-KoeFude 1.2.0 / 2026/12/04 / Shunji Ogawa / MIT License
+KoeFude 1.3.0 / 2026/12/14 / Shunji Ogawa / MIT License
 
 公開ソースはWindows用アプリのビルドに必要な製品ソース・固定依存の準備・利用案内・ライセンスに絞っています。
 研究用ターゲット、評価音声、モデル本体、開発履歴、署名鍵を含みません。

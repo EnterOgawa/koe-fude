@@ -5,7 +5,7 @@
  *
  * @file speaker_text_record.cpp
  * @brief 独立投影の固定来歴、再読検証、原byte exportを実装します
- * @version 1.1.0
+ * @version 1.3.0
  * @date 2026/11/10
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -22,6 +22,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.0.0 Shunji Ogawa 2026/11/17 ADR1447の任意録音開始時刻と連続話者見出しを接続
  * 1.1.0 Shunji Ogawa 2026/11/17 ADR1448の録音開始時刻対応版1.1.0へ版を整合
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469の語時刻があるGeminiを旧音声投影から除外
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -211,6 +212,10 @@ Json recordJson( const SpeakerTextProjectionRecord &p)
 //------------------------------------------------------------------------------
 std::optional<SpeakerTextTarget> speakerTextTarget( const ApiAudioRecord &audio)
 {
+	// Geminiの原文では既に単語時刻を用いて話者を対応付けています
+	if( audio.plan.version == K_GEMINI_AUDIO_PLAN) {
+		return std::nullopt ;
+	}
 	// 日本語文脈planの保存済み終端prefixだけを対象にする
 	if( audio.plan.version != 2 || audio.plan.autoLanguage || !audio.plan.diarization || !audio.historyId ||
 	   !audio.operationId || !audio.update || audio.saveFailed || audio.plan.digest == ApiTextDigest{} ||

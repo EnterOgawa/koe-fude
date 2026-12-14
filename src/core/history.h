@@ -6,7 +6,7 @@
  *
  * @file history.h
  * @brief 再起動後も保持する履歴の所有値と保存形式の境界を定義します
- * @version 1.1.0
+ * @version 1.3.0
  * @date 2026/09/10
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -27,6 +27,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.0.0 Shunji Ogawa 2026/11/17 ADR1447の任意録音開始時刻と連続話者見出しを接続
  * 1.1.0 Shunji Ogawa 2026/11/17 ADR1448の録音開始時刻対応版1.1.0へ版を整合
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の原文置換規則と独立保存の契約を追加
  * </pre>
  */
 
@@ -58,6 +59,8 @@
 #include "core/pipeline.h"
 
 #include "core/reading_session.h"
+
+#include "core/transcript_replace.h"
 
 #include "core/whole_text_correction.h"
 
@@ -103,48 +106,50 @@ enum class HistoryState : std::uint32_t {
 struct HistoryEntry {
 
 	/// 起動と削除を跨いで再利用しない履歴ID
-	std::uint64_t						  id = 0 ;
+	std::uint64_t								  id = 0 ;
 
 	/// 元音声のpath。復元時には音声を開かない
-	std::filesystem::path				  input ;
+	std::filesystem::path						  input ;
 
 	/// 永続化する処理結果の分類
-	HistoryState						  state = HistoryState::PENDING ;
+	HistoryState								  state = HistoryState::PENDING ;
 
 	/// 失敗・取消し時の分類
-	ErrorKind							  error = ErrorKind::INTERNAL ;
+	ErrorKind									  error = ErrorKind::INTERNAL ;
 
 	/// 元の診断code
-	std::uint32_t						  code = 0 ;
+	std::uint32_t								  code = 0 ;
 
 	/// 本文・名前・時間を持つ共有不変結果
-	std::shared_ptr<const Transcript>	  result ;
+	std::shared_ptr<const Transcript>			  result ;
 
 	/// 0は全話者、-1は不明、-2は混在、正数は話者ID
-	int									  filter = 0 ;
+	int											  filter = 0 ;
 
 	/// V8の音声API原文。文章改善採用とは別
-	std::shared_ptr<const ApiAudioRecord> apiAudio ;
+	std::shared_ptr<const ApiAudioRecord>		  apiAudio ;
 
 	/// V7には符号化せず専用sidecarに保存
-	ApiTextCorrectionRecord				  apiText ;
+	ApiTextCorrectionRecord						  apiText ;
 
 	/// 有効全文・最新prefix・予約を独立保存
-	WholeTextBoundedRecord				  bounded ;
+	WholeTextBoundedRecord						  bounded ;
 
 	/// 最後の有効全文と非再開の試行状態
-	WholeTextCorrectionRecord			  wholeText ;
+	WholeTextCorrectionRecord					  wholeText ;
 
 	/// 通常表示の意図
-	ResultPreference					  resultPreference = ResultPreference::AUTOMATIC ;
+	ResultPreference							  resultPreference = ResultPreference::AUTOMATIC ;
 
 	/// 原文と別に保持する整形結果・表示意図・試行状態
-	ReadingRecord						  reading ;
+	ReadingRecord								  reading ;
 
 	/// 独立sidecar。V8/rawの符号化対象にしない
-	SpeakerTextRecord					  speakerText ;
+	SpeakerTextRecord							  speakerText ;
 	/// 原文identityと独立した任意の録音開始分（0..1439）
-	std::optional<std::uint16_t>		  recordingStartMinutes ;
+	std::optional<std::uint16_t>				  recordingStartMinutes ;
+	/// 現在の確定原文に対する置換規則の共有不変所有。履歴正本には符号化しない
+	std::shared_ptr<const TranscriptReplacements> replacements ;
 } ;
 
 /** @brief 最大32件の履歴とIDの払い出し位置を所有します */
@@ -168,6 +173,8 @@ struct HistorySnapshot {
 
 	/// 原文を保持し、破損sidecarの通常上書きを拒否
 	bool					  speakerTextCorrupt = false ;
+	/// 原文を保持し、読めない置換規則の専用ファイルへの保存を拒否
+	bool					  replacementsCorrupt = false ;
 } ;
 
 /** @brief 音声の処理失敗と分けて表示する履歴保存の異常です */

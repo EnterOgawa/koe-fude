@@ -5,7 +5,7 @@
  *
  * @file chat_document.cpp
  * @brief 標準Rich Editへ話者別の背景を持つ発言ブロックを描画します
- * @version 1.1.0
+ * @version 1.3.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -38,6 +38,8 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.0.0 Shunji Ogawa 2026/11/17 ADR1447の任意録音開始時刻と連続話者見出しを接続
  * 1.1.0 Shunji Ogawa 2026/11/17 ADR1448の録音開始時刻対応版1.1.0へ版を整合
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の表示本文と比較左側へ原文の文字置換を適用
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1480の発言カードで日本語フォントの文字セットを明示
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -71,8 +73,9 @@
 namespace koefude {
 namespace {
 
+// 日本語の字送りを保ち、文字セット外の字だけをRich Editのフォント補完へ渡す
 constexpr char K_CHAT_RTF_HEADER[] =
-	"{\\rtf1\\ansi\\deff0\\uc1{\\fonttbl{\\f0 MS Gothic;}}"
+	"{\\rtf1\\ansi\\deff0\\uc1{\\fonttbl{\\f0\\fcharset128 MS Gothic;}}"
 	"{\\colortbl;\\red36\\green51\\blue62;\\red232\\green244\\blue241;"
 	"\\red234\\green240\\blue252;\\red250\\green239\\blue224;\\red241\\green233\\blue250;"
 	"\\red250\\green232\\blue238;\\red235\\green244\\blue225;"
@@ -718,12 +721,13 @@ struct ProjectionDisplayPart {
  * @brief filter前の投影partを隣接する同じ正IDだけでgroup化します
  * @param[in] request 同sourceの共有所有要求
  * @param[in] line 元送信窓の原文行番号
- * @return 本文を借用する有限範囲一覧。不明や別話者を跨ぎません
+ * @param[in] displayText 置換を反映した当行の本文
+ * @return 本文を借用する有限範囲一覧。置換が異なる話者の区切りを跨ぐ行は空です
  * @throws OperationError 元行と保存投影の対応が不正
  */
 //------------------------------------------------------------------------------
-[[nodiscard]] std::vector<ProjectionDisplayPart> projectionDisplayParts( const ChatDocumentRequest &request,
-																		const std::size_t		   line)
+[[nodiscard]] std::vector<ProjectionDisplayPart>
+projectionDisplayParts( const ChatDocumentRequest &request, const std::size_t line, std::string_view displayText)
 {
 	std::vector<ProjectionDisplayPart> groups ; // 小さいbyte範囲だけを所有するworker DTO
 	// 保存された全partを順に処理してから表示filterを適用する
@@ -736,6 +740,25 @@ struct ProjectionDisplayPart {
 			groups.push_back( {part.byteBegin, part.byteEnd, part.speaker}) ;
 		}
 	}
+	// 置換が投影先の話者境界を跨ぐなら、元行の帰属で置換後の全文を表示する
+	if( request.replacements && !groups.empty()) {
+		const std::string_view original = request.source->lines[line].text ; // 投影の元byte全文
+		// 各範囲の置換後に境界を保って行全体を描けることを調べる
+		for( const auto &part : groups) {
+			const auto body =
+				applyTranscriptReplacements( original.substr( part.byteBegin, part.byteEnd - part.byteBegin),
+											*request.replacements) ; // 一話者範囲で置換した本文
+			// 全文置換と一致しない範囲に別話者の本文を割り当てない
+			if( !displayText.starts_with( body)) {
+				return {} ;
+			}
+			displayText.remove_prefix( body.size()) ;
+		}
+		// 置換前後の長さによる本文の末尾欠落を防ぐ
+		if( !displayText.empty()) {
+			return {} ;
+		}
+	}
 	return groups ;
 }
 //------------------------------------------------------------------------------
@@ -743,15 +766,17 @@ struct ProjectionDisplayPart {
  * @brief 原byteと対象の現表示名だけをセル内部の色付き段落へします
  * @param[in] request 同sourceの要求
  * @param[in] line 元行
- * @return 無編集本文のRTF
+ * @param[in] parts 置換との整合を確認済みの表示範囲
+ * @return 話者の境界を保った本文のRTF
  */
 //------------------------------------------------------------------------------
-[[nodiscard]] std::string projectionCell( const ChatDocumentRequest &request, const std::size_t line)
+[[nodiscard]] std::string projectionCell( const ChatDocumentRequest &request, const std::size_t line,
+										 const std::span<const ProjectionDisplayPart> parts)
 {
 	std::string out ; // 一つの既存左cell内だけで使うRTF
 	const auto &original = request.source->lines[line] ; // APIの元chunk本文
 	// 当chunkの全partitionを原順に既存左cell内へ描く
-	for( const auto &part : projectionDisplayParts( request, line)) {
+	for( const auto &part : parts) {
 		const auto text =
 			std::string_view( original.text).substr( part.byteBegin, part.byteEnd - part.byteBegin) ; // 原byte
 		const int color = part.speaker > 0 ? 2 + (part.speaker - 1) % 6 : 8 ; // 中立に隣話者の色を移さない
@@ -771,7 +796,9 @@ struct ProjectionDisplayPart {
 														: uiSpeakerLabel( label, *request.source)) +
 				"\\b0\\line " ;
 		}
-		out += escapeRtf( toWide( text)) + "\\par " ;
+		const auto body = request.replacements ? applyTranscriptReplacements( text, *request.replacements)
+											   : std::string( text) ; // 話者の投影境界を保った表示本文
+		out += escapeRtf( toWide( body)) + "\\par " ;
 	}
 	return out + "\\highlight0\\cbpat0 " ;
 }
@@ -780,11 +807,13 @@ struct ProjectionDisplayPart {
  * @brief 投影した原行を通常カードへ出します
  * @param[in] request 同source要求
  * @param[in] line 元行
+ * @param[in] parts 置換との整合を確認済みの表示範囲
  * @param[in,out] rtf 出力
  * @return filter後に表示した内容があればtrue
  */
 //------------------------------------------------------------------------------
-bool appendProjectionCards( const ChatDocumentRequest &request, const std::size_t line, std::string &rtf)
+bool appendProjectionCards( const ChatDocumentRequest &request, const std::size_t line,
+						   const std::span<const ProjectionDisplayPart> parts, std::string &rtf)
 {
 	bool		displayed = false ; // 取消し/filterで本文を削った原文を保存しない
 	const auto &original = request.source->lines[line] ; // 元送信窓の原byte
@@ -796,7 +825,7 @@ bool appendProjectionCards( const ChatDocumentRequest &request, const std::size_
 			   "\\par " ;
 	}
 	// 当chunkのpartsをfilterへ照合し、原byteの順序を保つ
-	for( const auto &part : projectionDisplayParts( request, line)) {
+	for( const auto &part : parts) {
 		const bool matches =
 			request.filter == K_ALL_SPEAKERS ||
 			(part.speaker > 0 ? request.filter == part.speaker : request.filter < 0) ; // 中立は不明/混在の両filterで残す
@@ -807,9 +836,11 @@ bool appendProjectionCards( const ChatDocumentRequest &request, const std::size_
 		displayed = true ;
 		const auto text =
 			std::string_view( original.text).substr( part.byteBegin, part.byteEnd - part.byteBegin) ; // 無編集
+		const auto body = request.replacements ? applyTranscriptReplacements( text, *request.replacements)
+											   : std::string( text) ; // 話者の投影境界を保った表示本文
 		// 内容字0は中立の区切り装飾。見出しカードも隣話者色も作らない
 		if( part.speaker < 0 && !speakerTextHasContent( text)) {
-			rtf += "\\pard\\highlight0\\fs22 " + escapeRtf( toWide( text)) + "\\par " ;
+			rtf += "\\pard\\highlight0\\fs22 " + escapeRtf( toWide( body)) + "\\par " ;
 			continue ;
 		}
 		const int	   color = part.speaker > 0 ? 2 + (part.speaker - 1) % 6 : 8 ; // 対象候補のpalette
@@ -823,7 +854,7 @@ bool appendProjectionCards( const ChatDocumentRequest &request, const std::size_
 			   escapeRtf( request.recordingStartMinutes ? speechHeading( label, *request.source, original.startMs,
 																	   original.endMs, request.recordingStartMinutes)
 													   : uiSpeakerLabel( label, *request.source)) +
-			   "\\b0\\line\\fs22 " + escapeRtf( toWide( text)) + "\\cell\\row\\pard\\fs8\\par " ;
+			   "\\b0\\line\\fs22 " + escapeRtf( toWide( body)) + "\\cell\\row\\pard\\fs8\\par " ;
 		// RTF展開量も通常文書の固定上限内へ抑える
 		if( rtf.size() > 16 * K_MAXIMUM_TEXT_BYTES) {
 			throw OperationError( ErrorKind::RESULT_TOO_LARGE) ;
@@ -901,9 +932,9 @@ void appendLegacyComparison( const ChatDocumentRequest &request, const ReadingVi
 			// 保存投影がある場合だけ左本文の内部partsを選ぶ
 			if( request.speakerText) {
 				// 既存chunk内で借用する全byte partition
-				const auto parts = projectionPartsForLine( request, index) ;
+				const auto parts = projectionDisplayParts( request, index, view.lines()[index].text) ;
 				block.projectedBody += parts.empty() ? escapeRtf( toWide( view.lines()[index].text)) + "\\line "
-													 : projectionCell( request, index) ;
+													 : projectionCell( request, index, parts) ;
 			}
 		}
 		leftText.push_back( block.body) ;
@@ -1023,10 +1054,11 @@ void appendLegacyComparison( const ChatDocumentRequest &request, const ReadingVi
 			if( improved[index].empty()) {
 				throw OperationError( ErrorKind::INVALID_INPUT, K_API_TEXT_SPEAKER_STRUCTURE_ERROR) ;
 			}
-			auto original = escapeRtf( toWide( view.lines()[index].text)) ; // 本文は無編集
+			auto	   original = escapeRtf( toWide( view.lines()[index].text)) ; // 置換を反映した原文
+			const auto parts = projectionDisplayParts( request, index, view.lines()[index].text) ; // 同一本文の話者範囲
 			// 同じ元行へ対応する投影がある場合だけ描画を替える
-			if( !projectionPartsForLine( request, index).empty()) {
-				original = projectionCell( request, index) ;
+			if( !parts.empty()) {
+				original = projectionCell( request, index, parts) ;
 			}
 			appendComparisonRow( original, escapeRtf( improved[index]), color, request.widthTwips, rtf) ;
 		}
@@ -1143,7 +1175,9 @@ PreparedChatDocument prepareChatDocument( const ChatDocumentRequest &request, co
 	document.request = request ;
 	document.view = std::make_shared<const ReadingViewSnapshot>(
 		makeReadingView( request.source, key, request.compareApiText ? nullptr : request.formatted,
-						request.compareApiText ? ReadingDisplay::ORIGINAL : request.display)) ;
+						request.compareApiText ? ReadingDisplay::ORIGINAL : request.display,
+						request.replacements ? std::span<const TranscriptReplacement>( *request.replacements)
+											 : std::span<const TranscriptReplacement>{})) ;
 	const auto &view = *document.view ; // 原文/置換のownerに閉じた投影
 	// 再読/表示で推論せず、小bindingだけを先行検証する
 	if( request.speakerText) {
@@ -1279,11 +1313,13 @@ PreparedChatDocument prepareChatDocument( const ChatDocumentRequest &request, co
 		const auto &first = *view.lines()[group.lineIndices.front()].original ; // 元の帰属
 		// 元単一話者groupは従前全文を維持し、混在chunk行の内部だけを投影する
 		if( request.speakerText && first.speakers.size() != 1 && request.display == ReadingDisplay::ORIGINAL) {
-			// group内の各元行を独立に描き、空chunkで行番号をずらさない
-			for( const auto line : group.lineIndices) {
-				displayed = appendProjectionCards( request, line, document.rtf) || displayed ;
+			const auto line = group.lineIndices.front() ; // 混在・不明groupは一つの元行だけを持つ
+			const auto parts = projectionDisplayParts( request, line, view.lines()[line].text) ; // 置換と一致する範囲
+			// 置換後も話者範囲内で表せる行だけに投影を使う
+			if( !parts.empty()) {
+				displayed = appendProjectionCards( request, line, parts, document.rtf) || displayed ;
+				continue ;
 			}
-			continue ;
 		}
 		// filterは表示だけへ適用し、元本文・全文出力を削らない
 		if( !matchesSpeakerFilter( first.speakers, request.filter)) {
@@ -1334,6 +1370,7 @@ PreparedChatDocument prepareChatDocument( const ChatDocumentRequest &request, co
 	exportRequest.formatted = request.formatted ;
 	exportRequest.display = request.display ;
 	exportRequest.recordingStartMinutes = request.recordingStartMinutes ;
+	exportRequest.replacements = request.replacements ;
 	document.fullText = toWide( renderReadingExport( exportRequest)) ;
 	checkCancelled( stop) ;
 	return document ;

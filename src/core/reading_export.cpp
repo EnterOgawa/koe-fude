@@ -5,7 +5,7 @@
  *
  * @file reading_export.cpp
  * @brief 元行と時刻・話者を保持した整形TXTを構築します
- * @version 1.2.0
+ * @version 1.3.0
  * @date 2026/10/04
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -23,6 +23,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/17 ADR1447の任意録音開始時刻と連続話者見出しを接続
  * 1.1.0 Shunji Ogawa 2026/11/17 ADR1448の録音開始時刻対応版1.1.0へ版を整合
  * 1.2.0 Shunji Ogawa 2026/12/04 ADR1465の整形TXTから詳細推定区間を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の原文の書き出しに利用者の文字置換を適用
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -84,6 +85,21 @@ std::string renderReadingExport( const ExportJobRequest &request)
 	}
 	// 原文TXTは任意の時計見出しを生成し、字幕は従来の相対cueを維持する
 	if( request.display == ReadingDisplay::ORIGINAL) {
+		// 字幕のescapeより前に本文だけを変え、発言時刻や話者名には触れない
+		if( request.replacements && !request.replacements->empty()) {
+			auto		copy = *request.source ; // 書き出しの間だけ所有する原文と同じ構造
+			std::size_t bytesRemaining = K_MAXIMUM_TEXT_BYTES ; // 置換後の全本文に使えるbyte残量
+			// 保存順を変えず、各発言だけに規則を適用する
+			for( auto &line : copy.lines) {
+				line.text = applyTranscriptReplacements( line.text, *request.replacements) ;
+				// 全文が収まらなければ既存の出力先を書き換えない
+				if( line.text.size() > bytesRemaining) {
+					throw OperationError( ErrorKind::RESULT_TOO_LARGE) ;
+				}
+				bytesRemaining -= line.text.size() ;
+			}
+			return renderTranscript( copy, request.format, request.recordingStartMinutes) ;
+		}
 		return renderTranscript( *request.source, request.format, request.recordingStartMinutes) ;
 	}
 	// 補正語句の発話時刻を推定した字幕を作らない

@@ -5,7 +5,7 @@
  *
  * @file types.h
  * @brief 音声処理の値型、上限、失敗情報を定義します
- * @version 1.2.0
+ * @version 1.3.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -30,6 +30,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463の同時発話の追加処理段階を定義
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGemini語時刻の比較と帰属方針を追加
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -338,6 +339,14 @@ struct TextToken {
 	std::size_t	 textEnd = 0 ;
 	/// falseなら単語途中等のため、このtoken終端で本文を切らない
 	bool		 canSplitAfter = true ;
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 保存した語時刻と本文境界の一致を確認します
+	 * @param[in] other 比較する語位置
+	 * @return 時刻と本文境界、分割可否がすべて一致すればtrue
+	 */
+	//------------------------------------------------------------------------------
+	bool		 operator==( const TextToken &other) const = default ;
 } ;
 
 /** @brief 元音声基準の半開時間区間と、任意の対応tokenを持つUTF-8 textです */
@@ -352,6 +361,8 @@ struct TextSegment {
 	std::vector<TextToken> tokens ;
 	/// trueはCTC発火位置で、発話の継続時間ではない
 	bool				   tokenTimesAreAnchors = false ;
+	/// 語時刻がある箇所だけを話者へ帰属させる
+	bool				   strictAttribution = false ;
 } ;
 
 /** @brief ファイル内の話者推定区間です */

@@ -5,7 +5,7 @@
  *
  * @file model_preparation.cpp
  * @brief モデル依存・転送容量とlocal cacheの再利用を読取り専用で解決します
- * @version 1.1.2
+ * @version 1.3.0
  * @date 2026/09/13
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -24,6 +24,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.1.1 Shunji Ogawa 2026/11/24 ADR1451の話者方式ごとに必要weightを選択
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGeminiの窓間照合に必要なモデルを準備
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -223,10 +224,12 @@ std::vector<ModelId> requiredModels( const EngineOptions &options)
 	if( options.speechFilter) {
 		addRequired( ids, roles.voiceActivity) ;
 	}
-	// 話者分離を行う操作だけに選択した方式のweightを加える
-	if( options.diarization) {
+	const bool gemini = options.asrModel == AsrModel::GEMINI_AUDIO ; // 窓間の話者番号の照合にPC内参照を使う
+	const auto method = gemini ? K_GEMINI_REFERENCE_SPEAKER_METHOD : options.speakerMethod ; // 実行時と同じ方式
+	// Geminiの照合用モデルと、他経路で明示した話者分離用モデルを準備する
+	if( gemini || options.diarization) {
 		// Nemotron 3は区間推定と話者の識別を単一モデルで行う
-		if( options.speakerMethod == SpeakerMethod::NEMOTRON_3) {
+		if( method == SpeakerMethod::NEMOTRON_3) {
 			addRequired( ids, roles.nemotron) ;
 		} else {
 			addRequired( ids, roles.segmentation) ;

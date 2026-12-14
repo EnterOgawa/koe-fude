@@ -5,7 +5,7 @@
  *
  * @file engines.h
  * @brief ASRと話者分離を差し替えるinterfaceを定義します
- * @version 1.2.0
+ * @version 1.3.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -32,6 +32,8 @@
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1459の従来方式と人数指定を既定化
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463のファイル別の同時発話試用モデル領域を保持
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGeminiの認識モデル系統を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGemini新規処理の話者設定を共通化
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -72,7 +74,9 @@ enum class SpeakerMethod {
 
 inline constexpr SpeakerMethod K_DEFAULT_SPEAKER_METHOD =
 	SpeakerMethod::LEGACY_THRESHOLD ; // 保存設定がない場合の話者方式
-inline constexpr int		 K_DEFAULT_SPEAKER_COUNT = 2 ; // 保存設定がない場合の話者数
+inline constexpr int		   K_DEFAULT_SPEAKER_COUNT = 2 ; // 保存設定がない場合の話者数
+inline constexpr SpeakerMethod K_GEMINI_REFERENCE_SPEAKER_METHOD =
+	SpeakerMethod::LEGACY_THRESHOLD ; // Geminiの窓間照合に使う従来方式
 
 //------------------------------------------------------------------------------
 /**
@@ -104,7 +108,9 @@ enum class AsrModel {
 	/// 日本語Parakeet CTCをCUDAまたはCPUで実行する構成
 	PARAKEET,
 	/// 明示操作で音声区間を送信するAPI。旧enum値は維持
-	OPEN_AI_AUDIO
+	OPEN_AI_AUDIO,
+	/// 明示操作でGoogleへ音声区間を送信するAPI
+	GEMINI_AUDIO
 } ;
 
 /** @brief 各モデルのregistryで具体的なweightへ解決する品質設定です */
@@ -148,6 +154,23 @@ struct EngineOptions {
 	/// 同時発話の試用資産を置いた固定ローカル領域。空は通常処理
 	std::filesystem::path  overlapModelRoot ;
 } ;
+
+//------------------------------------------------------------------------------
+/**
+ * @brief Geminiの新規操作を、Googleによる自動話者分離とPC内参照の自動推定に揃えます
+ * @param[in,out] options 新規の文字起こしまたは再文字起こしの設定。Geminiの場合だけ話者の三項目を更新します
+ * @note 保存する選好や音声APIの再開計画には適用しません
+ */
+//------------------------------------------------------------------------------
+inline void applyGeminiSpeakerOptions( EngineOptions &options) noexcept
+{
+	// Geminiから話者を取得し、番号の照合用にPCでも人数を自動推定する
+	if( options.asrModel == AsrModel::GEMINI_AUDIO) {
+		options.diarization = true ;
+		options.expectedSpeakers = 0 ;
+		options.speakerMethod = K_GEMINI_REFERENCE_SPEAKER_METHOD ;
+	}
+}
 
 /** @brief 全録音PCM内の実ASRへ渡した半開sample範囲です */
 struct AsrSampleWindow {

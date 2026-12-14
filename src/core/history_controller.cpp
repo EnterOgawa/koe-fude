@@ -5,7 +5,7 @@
  *
  * @file history_controller.cpp
  * @brief 履歴の非同期読み書きと最後の保存を待つ終了を実装します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/09/10
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -31,6 +31,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の原文更新と保存失敗時の置換規則の所有状態を保持
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -1221,6 +1222,7 @@ void HistoryController::run() noexcept
 				value.record.saveFailed = false ;
 				entry->apiAudio = std::make_shared<const ApiAudioRecord>( value.record) ;
 				entry->result = value.source ;
+				entry->replacements.reset() ; // API再開後の原文へ旧規則を移さない
 				entry->filter = 0 ;
 				const auto terminal = value.record.terminal ; // 固定状態から履歴分類へ写す
 				entry->state =
@@ -1585,6 +1587,7 @@ void HistoryController::run() noexcept
 		std::shared_ptr<const HistorySnapshot> previousSnapshot ; // I/O前またはmain commit済みの正本DTO
 		HistorySnapshot						   candidate ; // catchでもV7確定済み内容を保持するowner
 		std::vector<std::uint64_t>			   removed ; // main commit後も削除済みIDを復活させません
+		std::vector<std::shared_ptr<const TranscriptReplacements>> previousReplacements ; // 原文別の前回確定規則
 		try {
 			previousSnapshot = std::make_shared<const HistorySnapshot>( durable) ; // catch内で確保しません
 			candidate = *ordinary.snapshot ; /* UI変更と正本をmerge */
@@ -1637,8 +1640,10 @@ void HistoryController::run() noexcept
 				})) {
 				throw HistoryError( HistoryErrorKind::BUSY) ;
 			}
+			previousReplacements.reserve( candidate.entries.size()) ;
 			// bounded recordはworker正本を優先し古いUI snapshotで消しません
 			for( auto &entry : candidate.entries) {
+				previousReplacements.emplace_back() ; // 現候補行と同じindexに対応する前回確定規則
 				// この同期境界で所有する値、または確定状態の検証値です
 				const auto old = std::find_if( durable.entries.begin(), durable.entries.end(),
 					//------------------------------------------------------------------------------
@@ -1694,6 +1699,7 @@ void HistoryController::run() noexcept
 					if( entry.result && old->result &&
 					   fingerprintReadingSource( *entry.result) == fingerprintReadingSource( *old->result)) {
 						entry.apiText = old->apiText ;
+						previousReplacements.back() = old->replacements ;
 					} else {
 						// 原文の明示変更後に旧sourceのAPI本文を移植しません
 						entry.apiText = {} ;
@@ -1752,6 +1758,7 @@ void HistoryController::run() noexcept
 				}
 			}
 			candidate.apiSidecarSyncFailed = false ; // 後半再保存が成功すれば未完を解除
+			candidate.replacementsCorrupt = durable.replacementsCorrupt ; // 普通snapshotで破損検出を取り消さない
 			storage_->save( candidate) ;
 			deletedIds = std::move( removed) ; // commit後noexcept
 			durable = std::move( candidate) ;
@@ -1760,6 +1767,10 @@ void HistoryController::run() noexcept
 			// mainの原文削除/変更が確定済みならmemory正本も必ず新しいsourceへ進めます
 			if( error.mainCommitted()) {
 				candidate.apiSidecarSyncFailed = true ;
+				// 原文だけが確定した場合は同じ原文に束縛した前回規則へ戻す
+				for( std::size_t index = 0; index < previousReplacements.size(); ++index) {
+					candidate.entries[index].replacements = std::move( previousReplacements[index]) ;
+				}
 				deletedIds = std::move( removed) ;
 				durable = std::move( candidate) ;
 				previousSnapshot = std::make_shared<const HistorySnapshot>( durable) ;

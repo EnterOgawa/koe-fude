@@ -5,7 +5,7 @@
  *
  * @file history_store.cpp
  * @brief 履歴をユーザー専用local folderで読み、検証済み一時fileから置換します
- * @version 1.2.0
+ * @version 1.3.0
  * @date 2026/09/10
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -37,11 +37,16 @@
  * 1.1.1 Shunji Ogawa 2026/11/25 ADR1455で旧設定の話者方式を保存値のまま復元
  * 1.1.2 Shunji Ogawa 2026/11/25 ADR1456の正式版へ試用時の変更を反映
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGemini音声APIを型付き診断ログへ記録
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474で原文置換を別ファイルに保存し、原文identityへ束縛
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1475で移行済みのGemini履歴を通常保存へ接続
  * </pre>
  */
 //------------------------------------------------------------------------------
 #include "platform/history_store.h"
 #include "core/api_text_provenance.h"
+#include "core/reading_view.h"
+#include "core/transcript_replace.h"
 #include "platform/api_catalog_store.h"
 #include "platform/api_text_store.h"
 #include "platform/speaker_text_store.h"
@@ -74,8 +79,15 @@ namespace {
 constexpr DWORD K_REJECTED_ATTRIBUTES = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
 										FILE_ATTRIBUTE_RECALL_ON_OPEN |
 										FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS ; // 同期・転送を伴う属性
-constexpr std::wstring_view K_PARTIAL_PREFIX = L"history.partial-" ; // 自分が作る一時名の接頭辞
-constexpr std::wstring_view K_HEX = L"0123456789abcdef" ; // 乱数をfile名へ変換する表
+constexpr std::wstring_view			  K_PARTIAL_PREFIX = L"history.partial-" ; // 自分が作る一時名の接頭辞
+constexpr std::wstring_view			  K_HEX = L"0123456789abcdef" ; // 乱数をfile名へ変換する表
+
+constexpr wchar_t					  K_REPLACEMENTS_NAME[] = L"history.replacements-v1.bin" ; // 置換規則専用の固定名
+constexpr std::array<std::uint8_t, 8> K_REPLACEMENTS_MAGIC{'K', 'O', 'E', 'R', 'E', 'P', 1, 0} ; // 識別子と版
+// 固定ヘッダー、SHA-256と上限件数の識別値・規則をすべて格納した場合の最大byte数
+constexpr std::size_t				  K_REPLACEMENTS_STORE_BYTES =
+	K_REPLACEMENTS_MAGIC.size() + 4 + 32 +
+	K_MAXIMUM_HISTORY * (8 + 32 + 4 + K_MAXIMUM_TRANSCRIPT_REPLACEMENTS * (8 + 2 * K_MAXIMUM_REPLACEMENT_BYTES)) ;
 
 //------------------------------------------------------------------------------
 /**
@@ -83,7 +95,7 @@ constexpr std::wstring_view K_HEX = L"0123456789abcdef" ; // 乱数をfile名へ
  * @param[in] status OSのNTSTATUS
  */
 //------------------------------------------------------------------------------
-void						checkCrypto( const NTSTATUS status)
+void checkCrypto( const NTSTATUS status)
 {
 	// 暗号API失敗時に未検証の保存を進めない
 	if( status < 0) {
@@ -126,6 +138,217 @@ struct AlgorithmDeleter {
 	std::array<std::uint8_t, 32> result{} ; // 固定長のSHA-256出力
 	checkCrypto( BCryptFinishHash( hash.get(), result.data(), static_cast<ULONG>( result.size()), 0)) ;
 	return result ;
+}
+
+/** @brief 履歴の確定原文に束縛した順序付き置換規則です */
+struct StoredTranscriptReplacements {
+	/// 安定した履歴IDと、話者表示名を除く原文のSHA-256
+	ReadingSourceKey							  source ;
+	/// 同じ順序で復元する検証済みの置換規則
+	std::shared_ptr<const TranscriptReplacements> rules ;
+	/// 既にSHA-256を照合した不変原文。書き込みごとの本文走査を避ける
+	std::weak_ptr<const Transcript>				  sourceOwner ;
+} ;
+
+//------------------------------------------------------------------------------
+/**
+ * @brief 固定幅整数をリトルエンディアンで追記します
+ * @param[in,out] bytes 末尾に追記する所有byte列
+ * @param[in] value 符号化する非負整数
+ * @param[in] width 整数が収まる固定幅（4または8byte）
+ */
+//------------------------------------------------------------------------------
+void appendReplacementNumber( std::vector<std::uint8_t> &bytes, std::uint64_t value, const std::size_t width)
+{
+	// 下位byteから順に指定幅まで追記する
+	for( std::size_t index = 0; index < width; ++index) {
+		bytes.push_back( static_cast<std::uint8_t>( value & 0xff)) ;
+		value >>= 8 ;
+	}
+}
+
+//------------------------------------------------------------------------------
+/**
+ * @brief 残りの置換規則データから指定byte数を消費します
+ * @param[in,out] bytes 未読の借用span。成功時は消費量だけ先へ進み、失敗時は維持します
+ * @param[in] count 消費するbyte数
+ * @return 元のspanと同じ保存bufferを借用する消費範囲
+ * @throws HistoryError 残りが指定byte数に満たない場合
+ */
+//------------------------------------------------------------------------------
+[[nodiscard]] std::span<const std::uint8_t> takeReplacementBytes( std::span<const std::uint8_t> &bytes,
+																 const std::size_t				count)
+{
+	// 切断されたデータを前半だけで復元しない
+	if( count > bytes.size()) {
+		throw HistoryError( HistoryErrorKind::CORRUPT) ;
+	}
+	const auto part = bytes.first( count) ; // 指定幅の未読範囲
+	bytes = bytes.subspan( count) ;
+	return part ;
+}
+
+//------------------------------------------------------------------------------
+/**
+ * @brief リトルエンディアンの固定幅整数を消費して復元します
+ * @param[in,out] bytes 未読の借用span。成功時は指定幅だけ先へ進み、失敗時は維持します
+ * @param[in] width 整数の固定幅（4または8byte）
+ * @return 復元した符号なし整数
+ * @throws HistoryError 指定幅がデータの残りに収まらない場合
+ */
+//------------------------------------------------------------------------------
+[[nodiscard]] std::uint64_t readReplacementNumber( std::span<const std::uint8_t> &bytes, const std::size_t width)
+{
+	const auto	  part = takeReplacementBytes( bytes, width) ; // 保存中の整数byte列
+	std::uint64_t value = 0 ; // 上位byteから復元した値を蓄積する
+	// 最上位から最下位まで一度ずつ取り込む
+	for( auto next = part.rbegin(); next != part.rend(); ++next) {
+		value = (value << 8) | *next ;
+	}
+	return value ;
+}
+
+//------------------------------------------------------------------------------
+/**
+ * @brief 置換元または置換先のUTF-8文字列を長さ付きで復元します
+ * @param[in,out] bytes 未読の借用span。長さと復元した分のbyteを消費します
+ * @return 所有文字列。組み合わせ単位のUTF-8妥当性は呼出し側で検証します
+ * @throws HistoryError 文字列長またはデータの残りが不正な場合
+ */
+//------------------------------------------------------------------------------
+[[nodiscard]] std::string readReplacementText( std::span<const std::uint8_t> &bytes)
+{
+	const auto count = readReplacementNumber( bytes, 4) ; // UTF-8の保存byte数
+	// 不正な長さで過大な文字列を確保しない
+	if( count > K_MAXIMUM_REPLACEMENT_BYTES) {
+		throw HistoryError( HistoryErrorKind::CORRUPT) ;
+	}
+	const auto part = takeReplacementBytes( bytes, static_cast<std::size_t>( count)) ; // 有界な文字列範囲
+	return {part.begin(), part.end()} ;
+}
+
+//------------------------------------------------------------------------------
+/**
+ * @brief 検証済み置換規則と対応原文の識別値をSHA-256付きで符号化します
+ * @param[in] records 件数と文字列長を検証済みの不変規則を同期借用します
+ * @return 置換専用ファイルの全byte列。履歴正本の本文を含みません
+ */
+//------------------------------------------------------------------------------
+[[nodiscard]] std::vector<std::uint8_t>
+encodeReplacementStore( const std::span<const StoredTranscriptReplacements> records)
+{
+	std::vector<std::uint8_t> bytes( K_REPLACEMENTS_MAGIC.begin(), K_REPLACEMENTS_MAGIC.end()) ; // 識別子と版
+	appendReplacementNumber( bytes, records.size(), 4) ;
+	// 対応原文に必要な識別値と登録順の規則を全件符号化する
+	for( const auto &record : records) {
+		appendReplacementNumber( bytes, record.source.historyId, 8) ;
+		bytes.insert( bytes.end(), record.source.sha256.begin(), record.source.sha256.end()) ;
+		appendReplacementNumber( bytes, record.rules->size(), 4) ;
+		// 復元時に同じ順に適用できるよう登録順のまま追記する
+		for( const auto &rule : *record.rules) {
+			appendReplacementNumber( bytes, rule.from.size(), 4) ;
+			bytes.insert( bytes.end(), rule.from.begin(), rule.from.end()) ;
+			appendReplacementNumber( bytes, rule.to.size(), 4) ;
+			bytes.insert( bytes.end(), rule.to.begin(), rule.to.end()) ;
+		}
+	}
+	const auto sha = digest( bytes) ; // この専用file全体の破損検出に使うSHA-256
+	bytes.insert( bytes.end(), sha.begin(), sha.end()) ;
+	return bytes ;
+}
+
+//------------------------------------------------------------------------------
+/**
+ * @brief 置換規則ファイルの全件を検証して順序を保つ所有値へ復元します
+ * @param[in] bytes 呼出し中だけ借用するSHA-256付きのファイル全体
+ * @return 検証済みの規則と対応原文の識別値
+ * @throws HistoryError 破損、上限超過、または未対応版。部分復元は返しません
+ */
+//------------------------------------------------------------------------------
+[[nodiscard]] std::vector<StoredTranscriptReplacements>
+decodeReplacementStore( const std::span<const std::uint8_t> bytes)
+{
+	constexpr std::size_t DIGEST_BYTES = 32 ; // 固定末尾SHA-256の長さ
+	// 最小のヘッダーとSHA-256を持たないデータを拒否する
+	if( bytes.size() < K_REPLACEMENTS_MAGIC.size() + 4 + DIGEST_BYTES || bytes.size() > K_REPLACEMENTS_STORE_BYTES) {
+		throw HistoryError( HistoryErrorKind::CORRUPT) ;
+	}
+	auto	   remaining = bytes.first( bytes.size() - DIGEST_BYTES) ; // 末尾SHA-256を除いた未読範囲
+	const auto sha = digest( remaining) ; // 復元前に全内容のSHA-256を検証する
+	// 破損と別ファイルの取り違えを先に拒否する
+	if( !std::ranges::equal( sha, bytes.last( DIGEST_BYTES)) ||
+	   !std::ranges::equal( K_REPLACEMENTS_MAGIC, takeReplacementBytes( remaining, K_REPLACEMENTS_MAGIC.size()))) {
+		throw HistoryError( HistoryErrorKind::CORRUPT) ;
+	}
+	const auto count = readReplacementNumber( remaining, 4) ; // 履歴IDごとの規則セット数
+	// 履歴上限を超えるファイルを拒否する
+	if( count > K_MAXIMUM_HISTORY) {
+		throw HistoryError( HistoryErrorKind::CORRUPT) ;
+	}
+	std::vector<StoredTranscriptReplacements> records ; // 完全検証まで公開しない規則
+	std::uint64_t							  previousId = 0 ; // 履歴と同じ昇順でIDの重複を検出する
+	// 検証済み件数だけ処理し、一件でも不正なら全体を拒否する
+	for( std::uint64_t index = 0; index < count; ++index) {
+		StoredTranscriptReplacements record ; // 現在検証する履歴一件の候補
+		record.source.historyId = readReplacementNumber( remaining, 8) ;
+		const auto sourceSha = takeReplacementBytes( remaining, record.source.sha256.size()) ; // 元原文のSHA-256
+		std::ranges::copy( sourceSha, record.source.sha256.begin()) ;
+		const auto ruleCount = readReplacementNumber( remaining, 4) ; // この履歴に登録済みの規則数
+		// 空や重複のID・空または過大な規則リストを復元しない
+		if( record.source.historyId <= previousId || !ruleCount || ruleCount > K_MAXIMUM_TRANSCRIPT_REPLACEMENTS) {
+			throw HistoryError( HistoryErrorKind::CORRUPT) ;
+		}
+		previousId = record.source.historyId ;
+		TranscriptReplacements rules ; // この履歴の規則を登録順に集約する
+		// 全規則の文字列を制限付きで復元する
+		for( std::uint64_t ruleIndex = 0; ruleIndex < ruleCount; ++ruleIndex) {
+			TranscriptReplacement rule{readReplacementText( remaining), readReplacementText( remaining)} ; // 一組の候補
+			// UTF-8や行境界の条件に違反するデータは復元しない
+			if( !validTranscriptReplacement( rule)) {
+				throw HistoryError( HistoryErrorKind::CORRUPT) ;
+			}
+			rules.push_back( std::move( rule)) ;
+		}
+		record.rules = std::make_shared<const TranscriptReplacements>( std::move( rules)) ;
+		records.push_back( std::move( record)) ;
+	}
+	// 宣言件数より後の未定義データを許可しない
+	if( !remaining.empty()) {
+		throw HistoryError( HistoryErrorKind::CORRUPT) ;
+	}
+	return records ;
+}
+
+//------------------------------------------------------------------------------
+/**
+ * @brief 履歴行が規則を登録できる確定原文を持つか確認します
+ * @param[in] entry 呼出し中だけ参照する履歴行
+ * @return 警告の有無にかかわらず完了し、本文行を持つ場合はtrue
+ */
+//------------------------------------------------------------------------------
+[[nodiscard]] bool hasReplacementSource( const HistoryEntry &entry) noexcept
+{
+	return entry.result && !entry.result->lines.empty() &&
+		   (entry.state == HistoryState::COMPLETED || entry.state == HistoryState::COMPLETED_WITH_WARNINGS) ;
+}
+
+//------------------------------------------------------------------------------
+/**
+ * @brief 専用ファイルの同じ履歴行に対する保存内容が等しいか調べます
+ * @param[in] first 保存済みの原文識別値と規則を呼出し中だけ借用します
+ * @param[in] second 保存候補の原文識別値と規則を呼出し中だけ借用します
+ * @return 原文識別値と順序付き規則が等しい場合はtrue
+ */
+//------------------------------------------------------------------------------
+[[nodiscard]] bool sameReplacementRecord( const StoredTranscriptReplacements &first,
+										 const StoredTranscriptReplacements &second)
+{
+	return first.source == second.source &&
+		   (first.rules == second.rules ||
+			(std::ranges::equal( *first.rules, *second.rules, {}, &TranscriptReplacement::from,
+								&TranscriptReplacement::from) &&
+			 std::ranges::equal( *first.rules, *second.rules, {}, &TranscriptReplacement::to,
+								&TranscriptReplacement::to))) ;
 }
 
 /** @brief 現ユーザーとSYSTEMだけへ継承付きのアクセス権を設定する所有descriptorです */
@@ -403,7 +626,8 @@ class ApiCorrectionEventLog final : public IApiCorrectionEventLog {
 			   (event.audio &&
 				(event.audioUnits > 50000 || event.audioSamples > K_MAXIMUM_TIMELINE_SAMPLES ||
 				 static_cast<unsigned>( event.audioTerminal) > 7 || static_cast<unsigned>( event.audioBilling) > 3 ||
-				 event.provenance.requested.model != ApiProvenanceModel::GPT_TRANSCRIBE ||
+				 (event.provenance.requested.model != ApiProvenanceModel::GPT_TRANSCRIBE &&
+				  event.provenance.requested.model != ApiProvenanceModel::GEMINI_TRANSCRIBE_1) ||
 				 event.provenance.requested.date)) ||
 			   static_cast<unsigned>( event.httpError) > static_cast<unsigned>( ApiTextHttpError::SERVICE_OVERLOADED)) {
 				return false ;
@@ -417,7 +641,10 @@ class ApiCorrectionEventLog final : public IApiCorrectionEventLog {
 			}
 			const std::string line =
 				std::string( timestamp.data()) + " event=" + NAMES[kind] +
-				" provider=openai purpose=" + std::string( event.audio ? "audio-transcription" : "text-improvement") +
+				(event.audio && event.provenance.requested.model == ApiProvenanceModel::GEMINI_TRANSCRIBE_1
+					 ? " provider=google purpose=audio-transcription"
+				 : event.audio ? " provider=openai purpose=audio-transcription"
+							   : " provider=openai purpose=text-improvement") +
 				" history=" + std::to_string( event.history) + " operation=" + std::to_string( event.operation) +
 				" generated-operation=" + std::to_string( event.provenance.operation) +
 				" requested=" + apiProvenanceModelName( event.provenance.requested) +
@@ -516,7 +743,7 @@ class FileHistoryStorage final : public IHistoryStorage {
 		backupPath_ = directory_ / L"history.pre-v7.bin" ;
 		oldBackupPath_ = directory_ / L"history.pre-v5.bin" ;
 		HistorySnapshot snapshot ; // 未作成時には空の初期履歴
-		bool			loadedV7 = false ; // 完全検証したV7以降でだけ旧退避を回収する
+		bool			migrationComplete = false ; // 完全検証したV7以降でだけ旧退避を回収する
 		// 既存fileがある場合は全内容とSHA-256を検証してから復元する
 		if( regularFileExists( dataPath_)) {
 			const UniqueHandle file( CreateFileW( dataPath_.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
@@ -556,27 +783,27 @@ class FileHistoryStorage final : public IHistoryStorage {
 				throw HistoryError( HistoryErrorKind::CORRUPT) ;
 			}
 			snapshot = decodeHistory( body) ;
-			loadedV7 =
-				(bytes[8] == 7 || bytes[8] == 8 || bytes[8] == 9) && bytes[9] == 0 && bytes[10] == 0 && bytes[11] == 0 ;
+			// 検証済みの版番号はlittle endianの32bit。V7以降は全て移行済みとして扱う
+			migrationComplete = bytes[8] >= 7 || bytes[9] != 0 || bytes[10] != 0 || bytes[11] != 0 ;
 			// 旧形式の実byteを最大512MiB＋digestだけ保持し、初回保存前の退避に使う
-			if( !loadedV7) {
+			if( !migrationComplete) {
 				legacyBytes_ = std::move( bytes) ;
 			}
 		}
 		// 未移行の旧退避も読込み前のmetadataだけで有限容量を確認します
-		if( !loadedV7) {
+		if( !migrationComplete) {
 			validateOldBackupBound() ;
 		}
 		// 正本を完全検証した起動でだけ旧退避を回収し、破損時に自動復元しない
-		if( loadedV7 && regularFileExists( backupPath_) && !DeleteFileW( backupPath_.c_str())) {
+		if( migrationComplete && regularFileExists( backupPath_) && !DeleteFileW( backupPath_.c_str())) {
 			cleanupError_ = GetLastError() ; // 回収失敗でも検証済み正本を利用可能にする
 		}
-		// 旧pre-v5も完全検証済みV6のload後だけ回収します
-		if( loadedV7 && regularFileExists( oldBackupPath_) && !DeleteFileW( oldBackupPath_.c_str())) {
+		// 旧pre-v5も移行済み正本の完全検証後にだけ回収する
+		if( migrationComplete && regularFileExists( oldBackupPath_) && !DeleteFileW( oldBackupPath_.c_str())) {
 			cleanupError_ = GetLastError() ;
 		}
-		// pre-v6もverified V7のload後だけ回収します
-		if( loadedV7 && regularFileExists( directory_ / L"history.pre-v6.bin") &&
+		// pre-v6も移行済み正本の完全検証後にだけ回収する
+		if( migrationComplete && regularFileExists( directory_ / L"history.pre-v6.bin") &&
 		   !DeleteFileW( (directory_ / L"history.pre-v6.bin").c_str())) {
 			cleanupError_ = GetLastError() ;
 		}
@@ -614,6 +841,7 @@ class FileHistoryStorage final : public IHistoryStorage {
 		} catch( const HistoryError &) {
 			snapshot.speakerTextCorrupt = true ;
 		}
+		loadTranscriptReplacements( snapshot) ;
 		// 最大32履歴の最新候補/前採用を別々に記録し、再送しません
 		for( const auto &entry : snapshot.entries) {
 			// API未使用の履歴にはログfileを新規作成しません
@@ -658,6 +886,11 @@ class FileHistoryStorage final : public IHistoryStorage {
 		if( bounded_) {
 			bounded_->checkOrdinary( snapshot) ;
 		}
+		auto	   replacements = prepareTranscriptReplacements( snapshot) ; // 正本を変更する前に検証した置換候補
+		// 置換内容に変更がある場合だけ、原子置換前に全符号化を完了します
+		const auto replacementBytes = std::ranges::equal( replacementRecords_, replacements, sameReplacementRecord)
+										  ? std::vector<std::uint8_t>{}
+										  : encodeReplacementStore( replacements) ;
 		writeSnapshot( snapshot, nullptr) ;
 		// API使用済みfolderの通常削除も同じworkerでsidecarへ反映します
 		try {
@@ -671,11 +904,16 @@ class FileHistoryStorage final : public IHistoryStorage {
 				HistorySaveReceipt projectionReceipt ;
 				saveSpeakerText( snapshot, {}, projectionReceipt) ;
 			}
+			// 既存の補助保存に続いて置換を確定し、失敗なら前の規則が残ります
+			if( !replacementBytes.empty()) {
+				saveApiMetadata( replacementBytes, K_REPLACEMENTS_NAME) ;
+			}
 		} catch( const HistoryError &error) {
 			throw HistoryError( error.kind(), error.code(), true) ; // main commit済みの失敗
 		} catch( ...) {
 			throw HistoryError( HistoryErrorKind::WRITE, ERROR_INTERNAL_ERROR, true) ;
 		}
+		replacementRecords_ = std::move( replacements) ;
 		// この条件の対象だけを処理し、別の試行や所有資源へ適用しません
 		if( bounded_) {
 			bounded_->ordinaryCommitted( snapshot) ;
@@ -962,6 +1200,112 @@ class FileHistoryStorage final : public IHistoryStorage {
 			offset += count ;
 		}
 		return bytes ;
+	}
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 専用ファイルを検証し、同じ履歴IDと原文の行にだけ置換規則を設定します
+	 * @param[in,out] snapshot mainと他の補助ファイルを復元済みの履歴。失敗時は破損フラグだけを設定します
+	 */
+	//------------------------------------------------------------------------------
+	void loadTranscriptReplacements( HistorySnapshot &snapshot)
+	{
+		try {
+			const auto bytes = loadApiMetadata( K_REPLACEMENTS_NAME, K_REPLACEMENTS_STORE_BYTES) ; // 検証前の所有byte列
+			// 未作成の保存先では専用ファイルも規則も作りません
+			if( bytes.empty()) {
+				return ;
+			}
+			auto records = decodeReplacementStore( bytes) ; // 破損時に途中まで公開しない規則候補
+			// 原文の差し替えや既に削除したIDへの適用を防ぐため、全bindingを先に照合する
+			for( auto &record : records) {
+				const auto entry = std::ranges::find( snapshot.entries, record.source.historyId, &HistoryEntry::id) ;
+				// 表示名を除く原文のSHA-256が一致する行だけ所有者を記憶する
+				if( entry != snapshot.entries.end() && hasReplacementSource( *entry) &&
+				   fingerprintReadingSource( *entry->result) == record.source.sha256) {
+					record.sourceOwner = entry->result ;
+				}
+			}
+			// 全件の検証完了後、一致が確定した履歴だけに不変の規則を接続する
+			for( const auto &record : records) {
+				// 対応する原文がない規則は表示用DTOへ渡さない
+				if( !record.sourceOwner.expired()) {
+					std::ranges::find( snapshot.entries, record.source.historyId, &HistoryEntry::id)->replacements =
+						record.rules ;
+				}
+			}
+			replacementRecords_ = std::move( records) ;
+		} catch( const HistoryError &) {
+			replacementsCorrupt_ = true ;
+			snapshot.replacementsCorrupt = true ;
+		} catch( const OperationError &) {
+			replacementsCorrupt_ = true ;
+			snapshot.replacementsCorrupt = true ;
+		}
+	}
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 通常保存の置換規則を検証し、現在の確定原文に束縛します
+	 * @param[in] snapshot 履歴workerの保存候補。呼出し中だけ借用します
+	 * @return 原子保存に使用できる規則と対応原文の識別値。原文を差し替えた行の旧規則は省きます
+	 * @throws HistoryError 置換規則の不正、上限超過、破損ファイルへの変更要求
+	 */
+	//------------------------------------------------------------------------------
+	[[nodiscard]] std::vector<StoredTranscriptReplacements>
+	prepareTranscriptReplacements( const HistorySnapshot &snapshot)
+	{
+		// 保存候補の件数を検証し、原文と別に過大な規則ファイルを作らない
+		if( snapshot.entries.size() > K_MAXIMUM_HISTORY) {
+			throw HistoryError( HistoryErrorKind::TOO_LARGE) ;
+		}
+		std::vector<StoredTranscriptReplacements> candidate ; // 専用ファイルの候補を全件検証してから返す
+		// 行ごとに確定原文が有効な規則だけを保存対象へ加える
+		for( const auto &entry : snapshot.entries) {
+			// 規則なしの履歴と原文未確定の履歴は専用ファイルへ含めない
+			if( !entry.replacements || entry.replacements->empty() || !hasReplacementSource( entry)) {
+				continue ;
+			}
+			// 読めなかった専用ファイルの上書きを拒否し、通常の原文保存は利用可能にする
+			if( replacementsCorrupt_) {
+				throw HistoryError( HistoryErrorKind::WRITE, ERROR_CRC) ;
+			}
+			const auto old = std::ranges::find_if( replacementRecords_,
+				//------------------------------------------------------------------------------
+				/**
+				 * @brief 保存候補と同じ履歴IDの確定規則を探します
+				 * @param[in] record 比較中だけ借用する保存済み規則と原文の識別値
+				 * @return 保存候補entryの履歴IDと等しい場合はtrue
+				 */
+				//------------------------------------------------------------------------------
+				[&entry]( const StoredTranscriptReplacements &record)
+				{
+					return record.source.historyId == entry.id ;
+				}) ;
+			// 原文と規則の両方が同じ共有ownerなら、本文の再走査なしで保存済み情報を使う
+			if( old != replacementRecords_.end() && old->sourceOwner.lock() == entry.result &&
+			   old->rules == entry.replacements) {
+				candidate.push_back( *old) ;
+				continue ;
+			}
+			ReadingSourceKey source{entry.id} ; // 今回の確定原文へ束縛した識別値
+			try {
+				source.sha256 = old != replacementRecords_.end() && old->sourceOwner.lock() == entry.result
+									? old->source.sha256
+									: fingerprintReadingSource( *entry.result) ;
+			} catch( const OperationError &error) {
+				throw HistoryError( HistoryErrorKind::CORRUPT, error.code()) ;
+			}
+			// 元の共有規則を新しい原文に付け替えない。表示名だけの変更は同じSHA-256で保持する
+			if( old != replacementRecords_.end() && old->rules == entry.replacements && old->source != source) {
+				continue ;
+			}
+			// 不正な件数やUTF-8値が含まれる変更は原文を確定する前に拒否する
+			if( !entry.id || entry.replacements->size() > K_MAXIMUM_TRANSCRIPT_REPLACEMENTS ||
+			   !std::ranges::all_of( *entry.replacements, validTranscriptReplacement)) {
+				throw HistoryError( HistoryErrorKind::CORRUPT) ;
+			}
+			candidate.push_back( {source, entry.replacements, entry.result}) ;
+		}
+		return candidate ;
 	}
 	//------------------------------------------------------------------------------
 	/**
@@ -1270,6 +1614,10 @@ class FileHistoryStorage final : public IHistoryStorage {
 	UniqueHandle							   lock_ ;
 	/// lock解放前に同workerでclose
 	std::unique_ptr<WholeTextPersistenceStore> bounded_ ;
+	/// 読込みまたは原子置換済みの規則と対応原文の識別値
+	std::vector<StoredTranscriptReplacements>  replacementRecords_ ;
+	/// 読み取れない規則の専用ファイルは通常保存から保護する
+	bool									   replacementsCorrupt_ = false ;
 	/// 既存履歴の検証成功時だけ保存を許可する
 	bool									   loaded_ = false ;
 	/// 一時file回収失敗の診断。次回起動で再試行する

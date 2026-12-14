@@ -5,7 +5,7 @@
  *
  * @file api_audio_pipeline.cpp
  * @brief 全file CPU話者とVAD planを一回送信、耐久prefixへ接続します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/11/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -21,6 +21,10 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469の専用キーと語時刻付き音声処理を接続
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1473の自動話者分離を送信計画と毎窓の処理へ接続
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGeminiの新規処理で参照話者を自動推定
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGeminiへクリアボイスを適用し再開時に一致を検証
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -28,6 +32,7 @@
 #include "core/api_text_provenance.h"
 #include "core/asr_windows.h"
 #include "core/audio_data.h"
+#include "inference/clear_voice.h"
 #include "inference/local_engines.h"
 #include "inference/model_store.h"
 #include "inference/primary_pipeline_application.h"
@@ -156,31 +161,41 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 						 const ProgressCallback &progress, ApiAudioPipelineServices *injected,
 						 IApiCorrectionEventLog *log)
 {
-	auto								  request = received ; // 小token/設定だけ、UIでrecordをcopyしません
+	auto	   request = received ; // 小token/設定だけ、UIでrecordをcopyしません
+	const bool gemini = received.options.asrModel == AsrModel::GEMINI_AUDIO ; // UIが確定した送信先
 	std::optional<ApiAudioResumeSnapshot> resume ; // 耐久正本の所有snapshot
 	// 現在のASR選択に依存せず、明示行の保存設定で再開します
 	if( request.audioResume) {
 		resume = port.loadAudioResume( *request.audioResume) ;
 		request.input = resume->input ;
-		request.options.asrModel = AsrModel::OPEN_AI_AUDIO ;
+		// 旧記録を別providerの資格情報へ流しません
+		if( gemini != (resume->record.plan.version == K_GEMINI_AUDIO_PLAN)) {
+			throw OperationError( ErrorKind::INVALID_INPUT, ERROR_REVISION_MISMATCH) ;
+		}
+		request.options.asrModel = resume->source->asrModel ;
 		request.options.asrProfile = resume->source->asrProfile ;
 		request.options.autoLanguage = resume->record.plan.autoLanguage ;
 		request.options.diarization = resume->record.plan.diarization ;
 		request.options.speechFilter = resume->record.plan.speechFilter ;
+		request.options.clearVoice = resume->record.plan.clearVoicePcmSha256.has_value() ;
+	} else {
+		// 新規のGeminiだけを自動に揃え、旧計画の話者設定を再開時に変更しない
+		applyGeminiSpeakerOptions( request.options) ;
 	}
 	const auto &definition = asrDefinition( request.options.asrModel, request.options.asrProfile) ; // 正本
 	// UI承認のないCLI/別engine、キーApply競合の古い受付をHTTP前に拒否します
-	if( definition.engine != AsrEngine::OPEN_AI_TRANSCRIPTIONS || definition.modelId ||
-	   definition.apiModelId != K_API_AUDIO_MODEL || !request.historyId || !request.operationId ||
-	   !request.audioApiSelected || request.apiKeyRevision != catalog.keyRevision) {
+	if( definition.engine != (gemini ? AsrEngine::GEMINI_TRANSCRIPTIONS : AsrEngine::OPEN_AI_TRANSCRIPTIONS) ||
+	   definition.modelId || definition.apiModelId != (gemini ? K_GEMINI_AUDIO_MODEL : K_API_AUDIO_MODEL) ||
+	   !request.historyId || !request.operationId || !request.audioApiSelected ||
+	   request.apiKeyRevision != catalog.keyRevision) {
 		throw OperationError( ErrorKind::INVALID_INPUT, ERROR_REVISION_MISMATCH) ;
 	}
 	std::shared_ptr<const ApiKeySecret>	 key ; // 処理workerだけが所有する当操作の秘密
 	std::optional<ApiAudioPriceSnapshot> price ; // PCM一致後に今回単価を凍結
 	SherpaDiarizer						 diarizer ; // API経路はCPUで全file先行
-	ApiAudioPipelineServices			 production{decodeInputAudio, diarizer, detectSpeech, {}} ; // local ASRなし
-	auto								&services = injected ? *injected : production ; // 同期scopeの依存
-	auto						  completion = std::make_shared<ApiAudioJobCompletion>() ; // 本文/終端を保持するholder
+	ApiAudioPipelineServices production{decodeInputAudio, diarizer, detectSpeech, {}, clearVoiceAudio} ; // local ASRなし
+	auto					&services = injected ? *injected : production ; // 同期scopeの依存
+	auto					 completion = std::make_shared<ApiAudioJobCompletion>() ; // 本文/終端を保持するholder
 	std::optional<ApiAudioRecord> record = resume ? std::optional( resume->record) : std::nullopt ;
 	std::shared_ptr<Transcript>	  source =
 		  resume ? std::make_shared<Transcript>( *resume->source) : std::make_shared<Transcript>() ; // 不変prefixのcopy
@@ -229,7 +244,8 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 			value.history = request.historyId ;
 			value.operation = request.operationId ;
 			value.provenance.operation = request.operationId ;
-			value.provenance.requested = {ApiProvenanceModel::GPT_TRANSCRIBE, 0} ;
+			value.provenance.requested = {
+				gemini ? ApiProvenanceModel::GEMINI_TRANSCRIBE_1 : ApiProvenanceModel::GPT_TRANSCRIBE, 0} ;
 			// plan成立後だけ実区間/試行量を追加します
 			if( record && (!resume || resumeStarted)) {
 				value.audioTerminal = record->terminal ;
@@ -251,7 +267,7 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 					value.httpError = chunk.httpError ;
 					value.audioBilling = chunk.billing ;
 					value.provenance.actual = {
-						chunk.modelReport == ApiAudioModelReport::VERIFIED	   ? ApiProvenanceModel::GPT_TRANSCRIBE
+						chunk.modelReport == ApiAudioModelReport::VERIFIED	   ? value.provenance.requested.model
 						: chunk.modelReport == ApiAudioModelReport::UNVERIFIED ? ApiProvenanceModel::UNVERIFIED
 																			   : ApiProvenanceModel::MISSING,
 						0} ;
@@ -276,13 +292,12 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 		{
 			record->sourceSha = fingerprintReadingSource( *source) ; // 表示名はhashへ入らない既存契約
 			syncApiAudioAttempt( *record) ;
-			const auto complete =
-				record->terminal == ApiAudioTerminal::COMPLETED || record->terminal == ApiAudioTerminal::NO_SPEECH ||
-				record->terminal == ApiAudioTerminal::EMPTY_TRANSCRIPT ; // 完了置換前だけ取消しを受けます
-			auto ack =
-				begin && resume
-					? port.beginAudioResume( *received.audioResume, resume->source, *record, resume->source)
-					: port.commitAudio( *record, source, begin, complete ? stop : std::stop_token{}) ; // 同writer ACK
+			const auto complete = record->terminal == ApiAudioTerminal::COMPLETED ||
+								  record->terminal == ApiAudioTerminal::NO_SPEECH ||
+								  record->terminal == ApiAudioTerminal::EMPTY_TRANSCRIPT ; // 完了置換前だけ取消しを受けます
+			auto ack = begin && resume
+						   ? port.beginAudioResume( *received.audioResume, resume->source, *record, resume->source)
+						   : port.commitAudio( *record, source, begin, complete ? stop : std::stop_token{}) ; // 同writer ACK
 			// ACKが別op/planへ変わっていれば有料処理を止めます
 			if( ack.record.historyId != record->historyId || ack.record.operationId != record->operationId ||
 			   ack.record.plan.digest != record->plan.digest ||
@@ -328,7 +343,7 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 			try {
 				const auto decodeStarted = std::chrono::steady_clock::now() ; // decode/全PCM同一性の実開始
 				resources.checkpoint( PipelineMemoryBoundary::BEFORE_DECODE) ;
-				const auto audio = services.decoder( request.input, processing, guarded) ; // 有界一時PCM owner
+				auto audio = services.decoder( request.input, processing, guarded) ; // 有界一時PCM owner
 				resources.checkpoint( PipelineMemoryBoundary::AFTER_DECODE_BEFORE_IDENTITY) ;
 				const auto identity = fingerprintDecodedPcm( audio, processing, guarded) ;
 				// 改変/別音声/一sample差はPOST0、保存prefixを変更しません
@@ -336,18 +351,39 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 					throw OperationError( ErrorKind::INVALID_INPUT, ERROR_REVISION_MISMATCH) ;
 				}
 				source->pcmIdentity = identity ;
+				std::optional<ApiTextDigest> clearVoiceSha ; // Googleへ送る処理後の全PCMの証拠
+				// Geminiで処理後の音声を送る新規操作と、未完了窓を持つ再開を同じ経路で準備する
+				if( gemini && request.options.clearVoice &&
+				   (!resume || apiAudioCompletePrefix( resume->record) < resume->record.plan.windows.size())) {
+					resources.checkpoint( PipelineMemoryBoundary::AFTER_IDENTITY_BEFORE_ASR) ;
+					// 依存なしで前処理を省略して音声を送らない
+					if( !services.clearVoice) {
+						throw OperationError( ErrorKind::INTERNAL) ;
+					}
+					audio = services.clearVoice( audio, processing, guarded) ;
+					// 発言時刻と保存窓の基準をずらす出力を拒否する
+					if( audio.sampleCount() != identity.sampleCount) {
+						throw OperationError( ErrorKind::INVALID_INPUT, ERROR_REVISION_MISMATCH) ;
+					}
+					resources.checkpoint( PipelineMemoryBoundary::AFTER_IDENTITY_BEFORE_ASR) ;
+					clearVoiceSha = fingerprintDecodedPcm( audio, processing, guarded).pcmSha256 ;
+					// 初回と異なる前処理音声は既存prefixに続けて送信しない
+					if( resume && resume->record.plan.clearVoicePcmSha256 != clearVoiceSha) {
+						throw OperationError( ErrorKind::INVALID_INPUT, ERROR_REVISION_MISMATCH) ;
+					}
+				}
 				source->decodeSeconds =
 					std::chrono::duration<double>( std::chrono::steady_clock::now() - decodeStarted).count() ;
 				source->durationSeconds = static_cast<double>( audio.sampleCount()) / K_SAMPLE_RATE ;
 				std::vector<AsrSampleWindow> speech ; // 新規だけがVAD範囲を所有
 				// 既存planでは話者/VADを再計算せず、そのまま続きを使います
 				if( !resume) {
-					source->asrModel = AsrModel::OPEN_AI_AUDIO ;
+					source->asrModel = request.options.asrModel ;
 					source->asrProfile = request.options.asrProfile ;
 					source->speechFilter = request.options.speechFilter ;
 					source->diarizationRequested = request.options.diarization ;
 					source->speakerMethod = request.options.speakerMethod ;
-					source->apiAudioWindowTimes = true ;
+					source->apiAudioWindowTimes = !gemini ;
 					// 話者を全fileに一回先行し、API窓ごとの再clusterをしません
 					if( request.options.diarization) {
 						const auto diarizationStarted = std::chrono::steady_clock::now() ; // model検証を含むCPU処理
@@ -385,17 +421,31 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 					record->operationId = request.operationId ;
 					record->keyRevision = request.apiKeyRevision ;
 				}
+				// 保存された窓は変えず、Googleの語時刻と照合する発話範囲だけ再開時も取得します
+				if( resume && gemini && request.options.speechFilter &&
+				   apiAudioCompletePrefix( resume->record) < resume->record.plan.windows.size()) {
+					speech = services.speech( audio, request.options, processing, guarded) ;
+				}
 				// 現キー資格と価格はPCM照合後、begin保存前にだけ凍結します
 				checkCancelled( processing) ;
 				key = keys.acquire() ; // workerだけが共有targetを使う秘密owner
 				// キー登録だけで送信せず、明示音声操作の未準備だけを更新します
-				if( !apiAudioPriceSnapshot( catalog, key != nullptr)) {
-					ApiCatalogJobRequest refresh ; // 本文/pathなしの明示操作内metadata
-					refresh.keyRevision = request.apiKeyRevision ;
-					refresh.prices = true ;
-					static_cast<void>( runApiCatalogJob( refresh, catalog, keys, metadata, catalogPort, processing)) ;
+				if( gemini && key) {
+					price.emplace() ; // Googleの公開参考額。実課金に読み替えない
+					price->source = K_GEMINI_AUDIO_PRICE ;
+					price->parser = 2 ;
+					price->price.microPerMinute = K_GEMINI_PRICE_MICRO_PER_MIN ;
+					price->metadata.fetched = 1797206400 ; // 2026-12-14 UTC、公開価格を確認した日
+				} else if( !gemini) {
+					if( !apiAudioPriceSnapshot( catalog, key != nullptr)) {
+						ApiCatalogJobRequest refresh ; // 本文/pathなしの明示操作内metadata
+						refresh.operationId = request.operationId ;
+						refresh.keyRevision = request.apiKeyRevision ;
+						refresh.prices = true ;
+						static_cast<void>( runApiCatalogJob( refresh, catalog, keys, metadata, catalogPort, processing)) ;
+					}
+					price = apiAudioPriceSnapshot( catalog, key != nullptr) ; // 現revisionを再照合
 				}
-				price = apiAudioPriceSnapshot( catalog, key != nullptr) ; // 現revisionを再照合
 				// 未掲載/期限切れ/認証不可で有料POSTを始めません
 				if( !price || request.apiKeyRevision != catalog.keyRevision) {
 					throw OperationError( ErrorKind::MODEL_REJECTED, ERROR_NOT_READY) ;
@@ -406,7 +456,12 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 													request.apiKeyRevision, *price) ;
 				} else {
 					record->plan = makeApiAudioPlan( audio, speech, source->speakerTurns, request.options, *price,
-													*source->pcmIdentity, processing) ;
+													*source->pcmIdentity, processing, clearVoiceSha) ;
+					// Googleの照合用の参照をplanへ保存し、表示結果の話者にはまだ採用しません
+					if( record->plan.geminiSpeakerDiarization) {
+						source->speakerTurns.clear() ;
+						source->speakerCount = 0 ;
+					}
 					ApiAudioAttempt first ; // 初回の操作価格と本文なしsource identity
 					first.operationId = request.operationId ;
 					first.keyRevision = request.apiKeyRevision ;
@@ -421,8 +476,10 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 				}
 				resumeStarted = resume.has_value() ; // 新leaseはbegin ACK後だけ有効
 				std::size_t textBytes = 0 ; // 過去本文も含む8MiB予算
+				std::size_t tokenCount = 0 ; // 過去の語時刻も含む件数予算
 				for( const auto &c : record->chunks) {
 					textBytes += c.text.size() ;
+					tokenCount += c.tokens.size() + c.speakerTokens.size() ;
 				}
 				// 一窓のintent/応答prefix ACK後だけ次へ進みます
 				for( std::size_t i = apiAudioCompletePrefix( *record); i < record->plan.windows.size(); ++i) {
@@ -442,8 +499,8 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 					std::vector<float> samples( static_cast<std::size_t>( w.end - w.begin)) ; // 最大600秒
 					audio.readSamples( w.begin, samples) ;
 					report( ApiTextPhase::AWAITING) ;
-					auto chunk = transcriber.transcribe( samples, request.options.autoLanguage, *key,
-														processing) ; // 有料再送なし
+					auto chunk = transcriber.transcribe( samples, request.options.autoLanguage, *key, processing,
+														record->plan.geminiSpeakerDiarization) ; // 有料再送なし
 					chunk.index = static_cast<std::uint32_t>( i) ;
 					// 実送信試行量をusageや成功数から推測しません
 					if( chunk.billing != ApiTextBilling::NOT_SENT) {
@@ -454,19 +511,65 @@ JobOutput runApiAudioJob( const AsrJobRequest &received, IApiKeyStore &keys, Api
 						attempted += w.end - w.begin ;
 					}
 					record->intent.reset() ;
-					// 全本文上限を超えた応答は本文を採用せず既知usageを保持します
+					if( gemini && chunk.complete && request.options.speechFilter && !chunk.tokens.empty()) {
+						const auto	  last = w.begin + static_cast<std::uint64_t>( chunk.tokens.back().endMs) * 16 ;
+						const auto	  after = last + 5ULL * K_SAMPLE_RATE ; // 句末の間と検出のズレを許す
+						std::uint64_t untranscribed = 0 ; // 末尾でVADが検出した発話sample
+						std::uint64_t counted = after ; // VADの重複を除いた終端
+						for( const auto &range : speech) {
+							const auto begin = std::max( range.begin, counted) ;
+							const auto end = std::min( range.end, w.end) ;
+							if( end > begin) {
+								untranscribed += end - begin ;
+								counted = end ;
+							}
+						}
+						// 長い未対応部分は注意表示に留め、取得済みの応答を自動再送しません
+						chunk.coverageWarning = untranscribed >= 15ULL * K_SAMPLE_RATE ;
+					}
+					// 本文サイズ超過の応答を完全prefixへ追加しません
 					if( chunk.text.size() > K_MAXIMUM_TEXT_BYTES - textBytes) {
 						chunk.text.clear() ;
+						chunk.tokens.clear() ;
+						chunk.speakerTokens.clear() ;
 						chunk.complete = false ;
+						chunk.coverageWarning = false ;
 						chunk.code = ERROR_FILE_TOO_LARGE ;
 					}
+					// 時刻の総件数を超える窓は、本文を中立表示できる形で残します
+					if( chunk.tokens.size() + chunk.speakerTokens.size() > K_MAXIMUM_ASR_TOKENS - tokenCount) {
+						chunk.tokens.clear() ;
+						chunk.speakerTokens.clear() ;
+						chunk.coverageWarning = false ;
+					}
 					textBytes += chunk.text.size() ;
+					tokenCount += chunk.tokens.size() + chunk.speakerTokens.size() ;
 					record->chunks.push_back( std::move( chunk)) ;
-					const auto &result = record->chunks.back() ; // 完全応答か固定失敗
-					// APIが提供しないtoken時刻は付けず送信区間へ一本文だけ置きます
+					auto &result = record->chunks.back() ; // 完全応答か固定失敗
+					// 話者結合が成立した後にだけ新しい本文に置き換えます
 					if( result.complete && !result.text.empty()) {
-						source = std::make_shared<Transcript>( *source) ; // 旧prefixはimmutable
-						source->lines = assembleApiAudioTranscript( *record, source->speakerTurns) ;
+						try {
+							auto updated = std::make_shared<Transcript>( *source) ; // 旧prefixはimmutable
+							updated->lines = assembleApiAudioTranscript(
+								*record, source->speakerTurns,
+								record->plan.geminiSpeakerDiarization ? &updated->speakerTurns : nullptr) ;
+							// 表示に採用された録音内番号だけを話者数へ反映します
+							if( record->plan.geminiSpeakerDiarization) {
+								for( const auto &turn : updated->speakerTurns) {
+									updated->speakerCount = std::max( updated->speakerCount, turn.speaker + 1) ;
+								}
+							}
+							source = std::move( updated) ;
+						} catch( ...) {
+							// 結合できなかった応答は送信試行だけ残し、既存の本文と保存値をそろえます
+							result.text.clear() ;
+							result.tokens.clear() ;
+							result.speakerTokens.clear() ;
+							result.complete = false ;
+							result.coverageWarning = false ;
+							result.code = ERROR_INVALID_DATA ;
+							throw ;
+						}
 					}
 					// 非2xx/通信/parse失敗では後続窓を送信しません
 					if( !result.complete) {

@@ -383,6 +383,20 @@
       "vad_silence_ms": 800,
       "vad_padding_ms": 500,
       "vad_gain": true
+    },
+    {
+      "family": "GeminiAudio",
+      "profile": "Quality",
+      "engine": "GeminiTranscriptions",
+      "model_id": "gemini-transcribe-1",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/interactions",
+      "family_resource": 3640,
+      "choice_resource": 3641,
+      "result_resource": 3640,
+      "vad_threshold_milli": 350,
+      "vad_silence_ms": 800,
+      "vad_padding_ms": 500,
+      "vad_gain": true
     }
   ]
 }

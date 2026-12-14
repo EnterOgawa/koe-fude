@@ -5,7 +5,7 @@
  *
  * @file main_window.cpp
  * @brief 対応音声を投入して話者付き文字起こしを読むWin32画面を実装します
- * @version 1.2.0
+ * @version 1.3.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -95,6 +95,13 @@
  * 1.2.0 Shunji Ogawa 2026/12/04 ADR1464で2人指定時の同時発話分離を初期選択
  * 1.2.0 Shunji Ogawa 2026/12/04 ADR1466で3人以上の録音にも同時発話分離を用意
  * 1.2.0 Shunji Ogawa 2026/12/04 ADR1467でモデル確認中の再文字起こしを完了まで保留
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGoogle資格情報と音声送信の明示受付・再開を接続
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1470の音声API送信前エラーへ元音声の案内を接続
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1473の自動でGemini話者分離を選べる設定と表示を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の確定済み原文の文字置換と履歴復元を接続
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGeminiの新規受付を自動話者分離に固定
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGeminiのクリアボイス設定と処理済み音声の送信確認を接続
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1479で同じダイアログから話者名を連続変更できるように更新
  * </pre>
  * @note UIはengineを所有せず、worker終了まで通知先Windowを維持します
  */
@@ -154,6 +161,7 @@
 #include "app/model_preparation_window.h"
 #include "app/resource.h"
 #include "app/settings_window.h"
+#include "app/transcript_replace_dialog.h"
 #include "app/smooth_scroll.h"
 #include "app/speaker_filter.h"
 #include "app/status_progress.h"
@@ -593,54 +601,58 @@ struct StatusNotice {
 
 /** @brief 一つの投入fileのUI履歴です。音声PCMは保持しません */
 struct FileCard {
+	/// 認識原文の構造を保持して表示と保存に使う置換規則
+	std::shared_ptr<const TranscriptReplacements> replacements ;
+	/// 最新の履歴ACKまで置換状態を未保存として扱う
+	bool										  replacementsDirty = false ;
 	/// 原文と独立した任意の録音開始分（0..1439）
-	std::optional<std::uint16_t>		  recordingStartMinutes ;
+	std::optional<std::uint16_t>				  recordingStartMinutes ;
 	/// 最新の普通保存ACKまで当該行の削除を拒否する非永続印
-	bool								  recordingClockDirty = false ;
+	bool										  recordingClockDirty = false ;
 	/// 再起動と削除を跨いで再利用しない履歴ID
-	std::uint64_t						  id = 0 ;
+	std::uint64_t								  id = 0 ;
 	/// UIで表示する利用者のlocal file
-	std::filesystem::path				  path ;
+	std::filesystem::path						  path ;
 	/// 言語切替後も再描画できる段階・診断
-	UiStatus							  status ;
+	UiStatus									  status ;
 	/// 所有不変結果
-	std::shared_ptr<const Transcript>	  result ;
+	std::shared_ptr<const Transcript>			  result ;
 	/// worker正本の有効全文/最新prefix
-	WholeTextBoundedRecord				  bounded ;
+	WholeTextBoundedRecord						  bounded ;
 	/// 原文から独立した最後の有効全文
-	WholeTextCorrectionRecord			  wholeText ;
+	WholeTextCorrectionRecord					  wholeText ;
 	/// 音声APIの原文/部分終端。改善採用とは別
-	std::shared_ptr<const ApiAudioRecord> apiAudio ;
+	std::shared_ptr<const ApiAudioRecord>		  apiAudio ;
 	/// generic準備失敗でも既存prefixを保持
-	bool								  audioResumeRequested = false ;
+	bool										  audioResumeRequested = false ;
 	/// 新規local Parakeetの終端で一度だけ判定
-	bool								  parakeetOfferRequested = false ;
+	bool										  parakeetOfferRequested = false ;
 	/// このsessionのplan成立前失敗もAPI専用説明へ分離
-	bool								  audioApiRequested = false ;
+	bool										  audioApiRequested = false ;
 	/// API候補・採用・表示は独立sidecar
-	ApiTextCorrectionRecord				  apiText ;
+	ApiTextCorrectionRecord						  apiText ;
 	/// 今sessionの成功原文ownerだけ
-	std::shared_ptr<const Transcript>	  pendingCompareSource ;
+	std::shared_ptr<const Transcript>			  pendingCompareSource ;
 	/// 次選択で一度消費する採用
-	std::shared_ptr<const ApiTextAttempt> pendingCompareCandidate ;
+	std::shared_ptr<const ApiTextAttempt>		  pendingCompareCandidate ;
 	/// 新ASRだけの有限待ち、復元では未arm
-	AutomaticTextContextRequest			  automaticText ;
+	AutomaticTextContextRequest					  automaticText ;
 	/// 通常UIの表示意図
-	ResultPreference					  resultPreference = ResultPreference::AUTOMATIC ;
+	ResultPreference							  resultPreference = ResultPreference::AUTOMATIC ;
 	/// 原文/整形の表示意図と最後の有効結果
-	ReadingRecord						  reading ;
+	ReadingRecord								  reading ;
 	/// 進行中の原文owner。終端で解放
-	std::shared_ptr<const Transcript>	  readingSource ;
+	std::shared_ptr<const Transcript>			  readingSource ;
 	/// 終端event未受領ならtrue
-	bool								  busy = true ;
+	bool										  busy = true ;
 	/// 利用者が取消しを要求した場合true
-	bool								  cancelling = false ;
+	bool										  cancelling = false ;
 	/// fileごとに保持する表示話者IDまたは専用値
-	int									  filter = K_ALL_SPEAKERS ;
+	int											  filter = K_ALL_SPEAKERS ;
 	/// 起動中だけ有効な推論要求ID。未実行・終端では0
-	std::uint64_t						  operationId = 0 ;
+	std::uint64_t								  operationId = 0 ;
 	/// 同writerの独立採用/最新試行
-	SpeakerTextRecord					  speakerText ;
+	SpeakerTextRecord							  speakerText ;
 	/// 非永続の用途別既予約op、履歴再読では通知しません
 	std::array<std::uint64_t, static_cast<std::size_t>( StatusNoticeKind::COUNT)> noticeOperations{} ;
 	/// raw ASR終端として扱わない補助job
@@ -972,27 +984,39 @@ class MainWindow final {
 			return ;
 		}
 		auto	   options = selectedModelOptions() ; // 受け付けるファイルの設定snapshot
-		const bool audioApi = options.asrModel == AsrModel::OPEN_AI_AUDIO ; // 有料音声送信の経路
+		const bool gemini = options.asrModel == AsrModel::GEMINI_AUDIO ; // Googleを明示選択した音声
+		const bool audioApi = gemini || options.asrModel == AsrModel::OPEN_AI_AUDIO ;
 		// キーApply途中や未準備のAPIを別設定/キーへ読み替えません
-		if( audioApi && !apiTextWindow_.audioReady()) {
-			setStatus( {IDS_AUDIO_NOT_READY}) ;
+		if( audioApi && !audioCredentialsReady( gemini)) {
+			if( gemini) {
+				showMessage( geminiKeyOperation_ ? IDS_GEMINI_KEY_BUSY
+							: geminiKeyFailed_	? IDS_GEMINI_KEY_ERROR
+												: IDS_GEMINI_KEY_MISSING) ;
+			} else {
+				setStatus( {IDS_AUDIO_NOT_READY}) ;
+			}
 			return ;
 		}
-		const auto keyRevision = audioApi ? apiTextWindow_.audioCatalog().keyRevision : 0 ; // 確認前の利用キー
+		const auto keyRevision = audioApi ? audioKeyRevision( gemini) : 0 ; // 確認前の利用キー
 		const auto modelRoot = modelEvent_.plan->effectiveRoot ; // 確認前に準備済みのモデル領域
 		const auto source = rowTarget( sourceId) ; // 確認中に元の履歴が失効し得る
 		// 今回の入力値を確定するまで履歴も送信も受け付けない
 		if( !askTranscriptionOptions( normalized, recordingStartMinutes, options)) {
 			return ;
 		}
+		// 選択した録音をGoogleへ送る前に音声と費用について同意を求める
+		if( gemini && showPrompt( options.clearVoice ? IDS_GEMINI_CLEAR_VOICE_CONFIRM : IDS_GEMINI_SPEAKER_CONFIRM,
+								MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) {
+			return ;
+		}
 		// modal中の終了や設定変更で、確認した条件と別の新規処理を開始しない
 		if( closing_ || !historyReady_ || !transcriptionSettingsReady_ || !modelReady_ || !modelEvent_.plan ||
 		   modelEvent_.plan->effectiveRoot != modelRoot || !sameModelOptions( options, selectedModelOptions()) ||
-		   (sourceId != 0 && resolveRow( source) >= cards_.size())) {
+		   (gemini && options.clearVoice != clearVoice_) || (sourceId != 0 && resolveRow( source) >= cards_.size())) {
 			return ;
 		}
 		// 同じリクエストでも確認中にキーが失効すれば、音声は送信しない
-		if( audioApi && (!apiTextWindow_.audioReady() || apiTextWindow_.audioCatalog().keyRevision != keyRevision)) {
+		if( audioApi && (!audioCredentialsReady( gemini) || audioKeyRevision( gemini) != keyRevision)) {
 			setStatus( {IDS_AUDIO_NOT_READY}) ;
 			return ;
 		}
@@ -1000,7 +1024,7 @@ class MainWindow final {
 		request.asr().audioApiSelected = audioApi ;
 		request.asr().apiKeyRevision = keyRevision ;
 		request.asr().input = normalized ;
-		options.clearVoice = !audioApi && options.clearVoice ;
+		options.clearVoice = (!audioApi || gemini) && options.clearVoice ;
 		options.modelRoot = modelRoot ;
 		request.asr().options = std::move( options) ;
 		FileCard card ; // 受付前にpathの所有copyを済ませる新しい記録
@@ -1009,7 +1033,7 @@ class MainWindow final {
 		card.recordingClockDirty = recordingStartMinutes.has_value() ;
 		card.audioApiRequested = audioApi ;
 		card.parakeetOfferRequested = !audioApi && request.asr().options.asrModel == AsrModel::PARAKEET ;
-		card.projectionFollowup = audioApi && request.asr().options.asrProfile == AsrProfile::QUALITY &&
+		card.projectionFollowup = audioApi && !gemini && request.asr().options.asrProfile == AsrProfile::QUALITY &&
 								  !request.asr().options.autoLanguage && request.asr().options.diarization ;
 		card.projectionModelRoot = request.asr().options.modelRoot ;
 		card.path = normalized ;
@@ -1055,6 +1079,8 @@ class MainWindow final {
 		std::optional<ApiAudioResumeToken>			audioResume ;
 		/// popup前後の同じ原文
 		std::optional<SpeakerTextTarget>			projectionTarget ;
+		/// モデル準備を開始する前に承認したキー世代
+		std::uint64_t								audioApprovalRevision = 0 ;
 	} ;
 	/** @brief モデルの読取り確認を待つ最新の明示再文字起こし */
 	struct PendingRetranscription {
@@ -1233,7 +1259,12 @@ class MainWindow final {
 	//------------------------------------------------------------------------------
 	void resumeAudio( const RowActionTarget &target, const bool modelsPrepared = false)
 	{
-		const auto revision = apiTextWindow_.audioCatalog().keyRevision ; // dialog前のキー版
+		const auto original = resolveRow( target) ; // 開始時の履歴index
+		if( original >= cards_.size() || !cards_[original].apiAudio) {
+			return ;
+		}
+		const bool gemini = cards_[original].apiAudio->plan.version == K_GEMINI_AUDIO_PLAN ; // 保存した送信先
+		const auto revision = modelsPrepared ? target.audioApprovalRevision : audioKeyRevision( gemini) ;
 		const auto eligible =
 			//------------------------------------------------------------------------------
 			/**
@@ -1246,9 +1277,8 @@ class MainWindow final {
 				const auto index = resolveRow( target) ; // rename/delete/source差替えを拒否
 				// 準備中/保存未確定/処理中の行から新しい有料要求を作りません
 				if( index >= cards_.size() || !target.audioResume || !historyReady_ || historyDirty_ || historyFailed_ ||
-				   !apiTextWindow_.audioReady() || apiTextWindow_.audioCatalog().keyRevision != revision ||
-				   rowOperation( cards_[index]) || !cards_[index].apiAudio ||
-				   apiAudioResumeToken( *cards_[index].apiAudio) != target.audioResume) {
+				   !audioCredentialsReady( gemini) || audioKeyRevision( gemini) != revision || rowOperation( cards_[index]) ||
+				   !cards_[index].apiAudio || apiAudioResumeToken( *cards_[index].apiAudio) != target.audioResume) {
 					return cards_.size() ;
 				}
 				return index ;
@@ -1258,6 +1288,14 @@ class MainWindow final {
 			return ;
 		}
 		// 再開の不明課金確認を準備後に重複して出さない
+		const auto &originalPlan = cards_[original].apiAudio->plan ; // 同意を求める保存済みの送信条件
+		if( gemini && !modelsPrepared &&
+		   showPrompt( originalPlan.clearVoicePcmSha256		  ? IDS_GEMINI_CLEAR_VOICE_CONFIRM
+					  : originalPlan.geminiSpeakerDiarization ? IDS_GEMINI_SPEAKER_CONFIRM
+															  : IDS_GEMINI_SEND_CONFIRM,
+					  MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) {
+			return ;
+		}
 		if( !modelsPrepared && target.audioResume->uncertain &&
 		   showPrompt( IDS_AUDIO_RESUME_UNCERTAIN, MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) {
 			return ;
@@ -1271,24 +1309,34 @@ class MainWindow final {
 		q.historyId = target.id ;
 		q.input = cards_[index].path ;
 		q.options = selectedModelOptions() ; // model_root等のlocal依存だけを使用
-		q.options.asrModel = AsrModel::OPEN_AI_AUDIO ;
+		q.options.asrModel = gemini ? AsrModel::GEMINI_AUDIO : AsrModel::OPEN_AI_AUDIO ;
 		q.options.asrProfile = AsrProfile::QUALITY ; // workerが保存plan/元profileへ戻す
 		const auto &savedPlan = cards_[index].apiAudio->plan ; // 再開は保存された方式を正とする
-		q.options.asrProfile = savedPlan.version == 2 ? AsrProfile::QUALITY : AsrProfile::STANDARD ;
+		q.options.asrProfile = savedPlan.version == 1 ? AsrProfile::STANDARD : AsrProfile::QUALITY ;
 		q.options.autoLanguage = savedPlan.autoLanguage ;
 		q.options.diarization = savedPlan.diarization ;
 		q.options.speechFilter = savedPlan.speechFilter ;
+		q.options.clearVoice = savedPlan.clearVoicePcmSha256.has_value() ;
 		// 保存planに従う今回だけの後続条件
 		const bool followup = savedPlan.version == 2 && !savedPlan.autoLanguage && savedPlan.diarization ;
+		const bool checkGeminiSpeech =
+			gemini && savedPlan.speechFilter &&
+			apiAudioCompletePrefix( *cards_[index].apiAudio) < savedPlan.windows.size() ; // 未送信の窓だけ
+		const bool needsModelRoot = followup || checkGeminiSpeech ;
 		// 音声POSTより前に必要な補助モデルを準備する
-		if( followup && !modelsPrepared) {
+		if( needsModelRoot && !modelsPrepared) {
 			pendingProjectionResume_ = target ;
+			pendingProjectionResume_->audioApprovalRevision = revision ;
 			projectionModelOptions_ = q.options ;
+			// Geminiは保存済み話者を使うので、再開に必要なのはVADだけです
+			if( checkGeminiSpeech) {
+				projectionModelOptions_->diarization = false ;
+			}
 			requestModelCheck( true) ;
 			return ;
 		}
 		// 後続は準備済みの同じmodel rootを使う
-		if( followup && modelEvent_.plan) {
+		if( needsModelRoot && modelEvent_.plan) {
 			q.options.modelRoot = modelEvent_.plan->effectiveRoot ;
 		}
 		q.audioApiSelected = true ;
@@ -1498,6 +1546,9 @@ class MainWindow final {
 			case IDC_RECORDING_CLOCK: // 元音声処理と独立した明示表示metadata
 				showRecordingClock( target) ;
 				break ;
+			case IDC_TRANSCRIPT_REPLACE: // 選択した原文だけを置換する
+				showTranscriptReplacement( target) ;
+				break ;
 			case IDC_RENAME: // sourceを小dialogへ固定します
 				showSpeakerRename( target) ;
 				break ;
@@ -1551,6 +1602,28 @@ class MainWindow final {
 		auto draft = selectedModelOptions() ; // 制約の間も次の系統へ戻す明示選択を保持
 		draft.backend = preferredBackend_ == 1 ? Backend::CPU : Backend::AUTO ;
 		draft.autoLanguage = multilingualAutoLanguage_ ;
+		settingsWindow_.setGeminiSubmit(
+			//------------------------------------------------------------------------------
+			/**
+			 * @brief 明示したGoogleの資格情報操作を1件だけ受け付けます
+			 * @param[in] operation 秘密ownerを含む登録または削除
+			 */
+			//------------------------------------------------------------------------------
+			[this]( ApiTextCorrectionJobRequest operation)
+			{
+				if( closing_ || !historyReady_ || geminiKeyOperation_) {
+					throw OperationError( ErrorKind::SAVE_FAILED, ERROR_BUSY) ;
+				}
+				JobRequest job ; // 音声と本文のない資格情報操作
+				job.payload = std::move( operation) ;
+				geminiKeyOperation_ = controller_->submit( std::move( job)) ;
+				if( !geminiKeyOperation_) {
+					throw OperationError( ErrorKind::SAVE_FAILED, ERROR_BUSY) ;
+				}
+				geminiKeyChecked_ = true ; // 登録が先に受理された場合は起動照会を重ねない
+				nextOperationId_ = std::max( nextOperationId_, geminiKeyOperation_ + 1) ;
+				settingsWindow_.setGeminiKeyState( geminiKeyReady_, geminiKeyPersisted_, true, false) ;
+			}) ;
 		settingsWindow_.show(
 			window_, draft, uiLanguage(),
 			//------------------------------------------------------------------------------
@@ -1625,9 +1698,10 @@ class MainWindow final {
 	[[nodiscard]] static bool sameModelOptions( const EngineOptions &left, const EngineOptions &right) noexcept
 	{
 		return left.asrModel == right.asrModel && left.asrProfile == right.asrProfile &&
-			   left.speechFilter == right.speechFilter && left.diarization == right.diarization &&
-			   left.autoLanguage == right.autoLanguage &&
-			   (!left.diarization || left.speakerMethod == right.speakerMethod) ;
+			   left.speechFilter == right.speechFilter && left.autoLanguage == right.autoLanguage &&
+			   (left.asrModel == AsrModel::GEMINI_AUDIO ||
+				(left.diarization == right.diarization &&
+				 (!left.diarization || left.speakerMethod == right.speakerMethod))) ;
 	}
 	//------------------------------------------------------------------------------
 	/**
@@ -1805,9 +1879,10 @@ class MainWindow final {
 				const auto target = *pendingProjectionResume_ ;
 				pendingProjectionResume_.reset() ;
 				// model準備待機後の現在行token
-				const auto fresh = rowTarget( target.id) ;
+				auto fresh = rowTarget( target.id) ; // 準備完了時の同じ行
 				// model待機中に変わった音声recordへ旧要求を流用しない
 				if( fresh.audioResume == target.audioResume) {
+					fresh.audioApprovalRevision = target.audioApprovalRevision ;
 					resumeAudio( fresh, true) ;
 				}
 				projectionModelOptions_.reset() ;
@@ -1877,6 +1952,16 @@ class MainWindow final {
 #else
         config.cacheRoot = diagnosticModelCache().empty() ? defaultModelCache() : diagnosticModelCache() ;
 #endif
+		// Workerを再作成しても、同じ起動中に登録したキーとその世代を保持します
+		if( !geminiKeys_) {
+			geminiKeys_ = std::shared_ptr<IApiKeyStore>( makeApiKeyStore( true)) ;
+			geminiCatalog_ = std::make_shared<ApiModelCatalog>() ;
+		}
+		auto geminiKeys = geminiKeys_ ; // 現workerと共有するGoogle用秘密保管
+		auto geminiCatalog = geminiCatalog_ ; // 現workerと共有するGoogle用キー世代
+		geminiKeyChecked_ = false ; // 以前のworkerへの受付状態を次のworkerへ引き継がない
+		geminiKeyOperation_ = 0 ;
+		geminiKeyReady_ = false ;
 		auto apiKeys = std::shared_ptr<IApiKeyStore>( makeApiKeyStore()) ; // I/Oはworkerに限定
 		auto apiHttp = std::shared_ptr<IApiHttpTransport>( makeApiTextHttp()) ; // fixed provider
 		auto apiCatalogHttp = std::shared_ptr<IApiCatalogTransport>( makeApiCatalogHttp()) ; // metadata GET専用
@@ -1900,7 +1985,8 @@ class MainWindow final {
 			 *        coreの例外はJobControllerのworker境界へ伝えます
 			 */
 			//------------------------------------------------------------------------------
-			[config, apiKeys, apiHttp, apiPort, apiCatalogHttp, apiCatalog, apiLog, audioPort,
+			[config, apiKeys, geminiKeys, geminiCatalog, apiHttp, apiPort, apiCatalogHttp, apiCatalog, apiLog,
+			 audioPort,
 			 projectionPort]( const JobRequest &request, std::stop_token stop, const ProgressCallback &progress)
 			{
 				// 投影要求は音声/文章APIから独立したworker入口へ渡す
@@ -1927,7 +2013,16 @@ class MainWindow final {
 				}
 				// 本文なしmetadataは明示画面操作の専用要求でだけ取得します
 				if( const auto *catalog = std::get_if<ApiCatalogJobRequest>( &request.payload)) {
-					auto	  result = runApiCatalogJob( *catalog, *apiCatalog, *apiKeys, *apiCatalogHttp, *apiPort, stop) ;
+					ApiCatalogJobCompletion result ; // Googleのキー照会またはOpenAIのmetadata
+					if( catalog->geminiKey) {
+						checkCancelled( stop) ;
+						result.request = *catalog ;
+						result.keyReady = geminiKeys->acquire() != nullptr ;
+						result.keyPersisted = geminiKeys->persisted() ;
+						result.catalog = *geminiCatalog ;
+					} else {
+						result = runApiCatalogJob( *catalog, *apiCatalog, *apiKeys, *apiCatalogHttp, *apiPort, stop) ;
+					}
 					JobOutput output ; // Transcript/pathなし
 					output.apiCatalog = std::make_shared<const ApiCatalogJobCompletion>( std::move( result)) ;
 					return output ;
@@ -1935,8 +2030,10 @@ class MainWindow final {
 				// API専用DTOはnative音声経路へ渡しません
 				if( const auto *api = std::get_if<ApiTextCorrectionJobRequest>( &request.payload)) {
 					auto result =
-						runApiTextJobLogged( *api, *apiKeys, *apiHttp, *apiPort, stop, progress, apiCatalog.get(), *apiLog,
-											apiCatalogHttp.get()) ; // 同じ単一worker
+						api->geminiKey
+							? runApiTextJob( *api, *geminiKeys, *apiHttp, *apiPort, stop, progress, geminiCatalog.get())
+							: runApiTextJobLogged( *api, *apiKeys, *apiHttp, *apiPort, stop, progress, apiCatalog.get(),
+												  *apiLog, apiCatalogHttp.get()) ; // 同じ単一worker
 					// 大きいUTF-8/UTF-16変換もUIでは行いません
 					if( result.draft) {
 						result.preview = toWide( result.draft->projection) ;
@@ -1952,12 +2049,14 @@ class MainWindow final {
 				}
 				// 単一registryのAPIだけを専用同期providerへ接続しlocal ASRを呼びません
 				if( const auto *asr = std::get_if<AsrJobRequest>( &request.payload) ;
-				   asr && (asr->audioResume || asrDefinition( asr->options.asrModel, asr->options.asrProfile).engine ==
-												   AsrEngine::OPEN_AI_TRANSCRIPTIONS)) {
-					auto apiAudioHttp = makeApiAudioHttp() ; // 一jobだけのworker owner
-					auto transcriber = makeApiAudioTranscriber( *apiAudioHttp) ; // 同scopeのborrow
-					return runApiAudioJob( *asr, *apiKeys, *apiCatalog, *apiCatalogHttp, *apiPort, *transcriber, *audioPort,
-										  stop, progress, nullptr, apiLog.get()) ;
+				   asr && (asr->audioResume || asr->options.asrModel == AsrModel::OPEN_AI_AUDIO ||
+						   asr->options.asrModel == AsrModel::GEMINI_AUDIO)) {
+					const bool gemini = asr->options.asrModel == AsrModel::GEMINI_AUDIO ; // キーと送信先の組
+					auto	   apiAudioHttp = makeApiAudioHttp( gemini) ; // 一jobだけのworker owner
+					auto	   transcriber = makeApiAudioTranscriber( *apiAudioHttp, gemini) ; // 同scopeのborrow
+					return runApiAudioJob( *asr, gemini ? *geminiKeys : *apiKeys, gemini ? *geminiCatalog : *apiCatalog,
+										  *apiCatalogHttp, *apiPort, *transcriber, *audioPort, stop, progress, nullptr,
+										  apiLog.get()) ;
 				}
 				return executeJob( request, stop, progress, config) ;
 			} ;
@@ -2234,6 +2333,7 @@ class MainWindow final {
 			HistoryEntry entry ; // 一つの履歴IDへ対応する保存値
 			entry.id = card.id ;
 			entry.recordingStartMinutes = card.recordingStartMinutes ;
+			entry.replacements = card.replacements ;
 			entry.input = card.path ;
 			entry.error = card.status.error ;
 			entry.code = card.status.code ;
@@ -2452,6 +2552,7 @@ class MainWindow final {
 				nextHistoryId_ = event->loaded->nextId ;
 				nextOperationId_ = event->loaded->nextOperationId ;
 				speakerTextCorrupt_ = event->loaded->speakerTextCorrupt ;
+				replacementsCorrupt_ = event->loaded->replacementsCorrupt ;
 				// 保存floorをoutstandingがない起動直後だけseedします
 				if( controller_ && !controller_->seedNextId( nextOperationId_)) {
 					throw HistoryError( HistoryErrorKind::CORRUPT) ;
@@ -2461,6 +2562,7 @@ class MainWindow final {
 					FileCard card ; // 復元した完了・未完了の表示カード
 					card.id = entry.id ;
 					card.recordingStartMinutes = entry.recordingStartMinutes ;
+					card.replacements = entry.replacements ;
 					card.path = entry.input ;
 					card.status = restoredStatus( entry) ;
 					card.result = entry.result ;
@@ -2535,6 +2637,7 @@ class MainWindow final {
 					// 選択documentに依存せず、同じ保存owner/keyだけへackを渡します
 					for( auto &card : cards_) {
 						card.recordingClockDirty = false ; // 最新revisionに含めた時計だけを耐久確定
+						card.replacementsDirty = false ; // 同じ保存で置換版を確定
 						// 最大32件の耐久snapshot内で同じカードを照合します
 						for( const auto &original : event->savedOriginals) {
 							// 別IDの保存成功をこのカードへ適用しません
@@ -2596,6 +2699,7 @@ class MainWindow final {
 							FileCard card ; /* 復元する一カード */
 							card.id = entry.id ;
 							card.recordingStartMinutes = entry.recordingStartMinutes ;
+							card.replacements = entry.replacements ;
 							card.path = entry.input ;
 							card.result = entry.result ;
 							card.reading = entry.reading ;
@@ -2745,6 +2849,11 @@ class MainWindow final {
 			return ;
 		}
 		// 未保存の時計を削除失敗時の古い耐久snapshotで巻き戻さない
+		if( found->replacementsDirty) {
+			showMessage( IDS_TRANSCRIPT_REPLACE_UNSAVED) ;
+			return ;
+		}
+		// 未保存の録音時刻がある行は保存を先に完了させる
 		if( found->recordingClockDirty) {
 			showMessage( IDS_RECORDING_CLOCK_UNSAVED) ;
 			return ;
@@ -2781,8 +2890,9 @@ class MainWindow final {
 		   std::any_of( cards_.begin(), cards_.end(),
 					   []( const FileCard &card)
 					   {
-						   return card.recordingClockDirty || card.busy || card.reading.active.has_value() ||
-								  card.wholeText.active.has_value() || card.bounded.inFlight.has_value() ||
+						   return card.recordingClockDirty || card.replacementsDirty || card.busy ||
+								  card.reading.active.has_value() || card.wholeText.active.has_value() ||
+								  card.bounded.inFlight.has_value() ||
 								  card.bounded.saveState == WholeTextBoundedSaveState::SAVE_FAILED ;
 					   })) {
 			return ;
@@ -2801,8 +2911,9 @@ class MainWindow final {
 					   //------------------------------------------------------------------------------
 					   []( const FileCard &card)
 					   {
-						   return card.recordingClockDirty || card.busy || card.reading.active.has_value() ||
-								  card.wholeText.active.has_value() || card.bounded.inFlight.has_value() ||
+						   return card.recordingClockDirty || card.replacementsDirty || card.busy ||
+								  card.reading.active.has_value() || card.wholeText.active.has_value() ||
+								  card.bounded.inFlight.has_value() ||
 								  card.bounded.saveState == WholeTextBoundedSaveState::SAVE_FAILED ;
 					   })) {
 			return ;
@@ -2900,8 +3011,8 @@ class MainWindow final {
 								 (historyVersionRecovery() && history_->stopped()) ; // 未読履歴は排他解放まで待つ
 		return !settingsWindow_.opened() && historySafe && !historyDirty_ && transcriptionSettingsReady_ &&
 			   !transcriptionSettingsOperation_ && !transcriptionSettingsCloseFailed_ && !modelDownloadActive_ &&
-			   !wholeTextPreparationWindow_.busy() && !apiTextWindow_.busy() && !parakeetFollowup_.pending() &&
-			   saves_.empty() &&
+			   !wholeTextPreparationWindow_.busy() && !apiTextWindow_.busy() && !geminiKeyOperation_ &&
+			   !parakeetFollowup_.pending() && saves_.empty() &&
 			   std::none_of( cards_.begin(), cards_.end(),
 							//------------------------------------------------------------------------------
 							/**
@@ -3656,9 +3767,11 @@ class MainWindow final {
 		const bool rename = cards_[index].result && cards_[index].result->speakerCount > 0 &&
 							!rowOperation( cards_[index]) ; // 未処理sourceを変更しません
 		const std::array operations{
-			std::tuple{IDC_SAVE, IDS_SAVE, ready}, std::tuple{IDC_COPY, IDS_COPY, ready},
+			std::tuple{IDC_SAVE, IDS_SAVE, ready},
+			std::tuple{IDC_COPY, IDS_COPY, ready},
 			std::tuple{IDC_CANCEL, IDS_CANCEL, target.operation != 0 || target.automaticWaiting},
 			std::tuple{IDC_RENAME, IDS_RENAME_MENU, rename},
+			std::tuple{IDC_TRANSCRIPT_REPLACE, IDS_TRANSCRIPT_REPLACE_MENU, canReplaceTranscript( cards_[index])},
 			std::tuple{IDC_RECORDING_CLOCK, IDS_RECORDING_CLOCK_MENU, true}} ; // 常設buttonから移した操作
 		// 行操作の可否を同じtarget snapshotへ固定します
 		for( const auto &[id, text, enabled] : operations) {
@@ -3674,8 +3787,9 @@ class MainWindow final {
 		}
 		// 部分終端だけへ同じ行の明示再開を追加します
 		if( target.audioResume) {
-			const bool enabled =
-				historyReady_ && !historyDirty_ && !historyFailed_ && !target.operation && apiTextWindow_.audioReady() ;
+			const bool enabled = historyReady_ && !historyDirty_ && !historyFailed_ && !target.operation &&
+								 cards_[index].apiAudio &&
+								 audioCredentialsReady( cards_[index].apiAudio->plan.version == K_GEMINI_AUDIO_PLAN) ;
 			if( !AppendMenuW( menu.get(), MF_STRING | (enabled ? MF_ENABLED : MF_GRAYED), IDC_AUDIO_RESUME,
 							resource( IDS_AUDIO_RESUME).c_str())) {
 				throw OperationError( ErrorKind::INTERNAL, GetLastError()) ;
@@ -4860,6 +4974,7 @@ class MainWindow final {
 			   selected_ < cards_.size() && document_->request.historyId == cards_[selected_].id &&
 			   document_->request.source == cards_[selected_].result &&
 			   document_->request.recordingStartMinutes == cards_[selected_].recordingStartMinutes &&
+			   document_->request.replacements == cards_[selected_].replacements &&
 			   document_->request.apiText == cards_[selected_].apiText.adopted &&
 			   document_->request.speakerText == cards_[selected_].speakerText.adopted &&
 			   document_->request.speakerAudio == cards_[selected_].apiAudio &&
@@ -5551,6 +5666,7 @@ class MainWindow final {
 		ChatDocumentRequest request ; // HWND/engineを持たない描画snapshot
 		request.historyId = card.id ;
 		request.recordingStartMinutes = card.recordingStartMinutes ;
+		request.replacements = card.replacements ;
 		request.source = card.result ;
 		request.formatted = card.reading.formatted ;
 		request.display = cardReadingDisplay( card) ;
@@ -5605,8 +5721,8 @@ class MainWindow final {
 		preserveDocumentView_ =
 			preserveView && document_ && document_->request.historyId == request.historyId &&
 			document_->request.recordingStartMinutes == request.recordingStartMinutes &&
-			document_->request.source == request.source && document_->request.apiText == request.apiText &&
-			document_->request.speakerText == request.speakerText &&
+			document_->request.replacements == request.replacements && document_->request.source == request.source &&
+			document_->request.apiText == request.apiText && document_->request.speakerText == request.speakerText &&
 			document_->request.speakerAudio == request.speakerAudio &&
 			document_->request.showApiText == request.showApiText &&
 			document_->request.compareApiText == request.compareApiText &&
@@ -5654,6 +5770,7 @@ class MainWindow final {
 		   selected_ < cards_.size() && event->document->request.historyId == cards_[selected_].id &&
 		   detail::sameTranscriptOwner( event->document->request.source, cards_[selected_].result) &&
 		   event->document->request.recordingStartMinutes == cards_[selected_].recordingStartMinutes &&
+		   event->document->request.replacements == cards_[selected_].replacements &&
 		   event->document->request.apiText == cards_[selected_].apiText.adopted &&
 		   event->document->request.speakerText == cards_[selected_].speakerText.adopted &&
 		   event->document->request.speakerAudio == cards_[selected_].apiAudio &&
@@ -5713,6 +5830,8 @@ class MainWindow final {
 		const bool rename =
 			result && cards_[selected_].result->speakerCount > 0 && !rowOperation( cards_[selected_]) && !closing_ ;
 		EnableMenuItem( GetMenu( window_), IDC_RENAME, MF_BYCOMMAND | (rename ? MF_ENABLED : MF_GRAYED)) ;
+		const bool replace = valid && canReplaceTranscript( cards_[selected_]) ; // 完了行の原文だけを操作する
+		EnableMenuItem( GetMenu( window_), IDC_TRANSCRIPT_REPLACE, MF_BYCOMMAND | (replace ? MF_ENABLED : MF_GRAYED)) ;
 		const UINT rerun = valid ? retranscribeBlocked( cards_[selected_].path) : IDS_INVALID ;
 		EnableMenuItem( GetMenu( window_), IDC_RETRANSCRIBE, MF_BYCOMMAND | (rerun == 0 ? MF_ENABLED : MF_GRAYED)) ;
 		updateHistoryActions() ;
@@ -5754,10 +5873,19 @@ class MainWindow final {
 												 : card.result->asrModel == AsrModel::PARAKEET
 													 ? IDS_CUDA_USED
 													 : IDS_GPU_USED ; // 実際の成功経路
-			text += resource( card.result->apiAudioWindowTimes ? IDS_AUDIO_DEVICE : backendResource) + L"  ·  " +
-					resource( IDS_ESTIMATE) + std::to_wstring( card.result->speakerCount) + L"\r\n" ;
+			const bool		   nativeSpeakers = card.apiAudio && card.apiAudio->plan.geminiSpeakerDiarization ;
+			unsigned int	   executionResource = backendResource ; // 通常のPC内実行先
+			// 音声APIの行には、実際の文字起こしの送信先と話者処理を表示します
+			if( card.apiAudio) {
+				executionResource = card.apiAudio->plan.version == K_GEMINI_AUDIO_PLAN
+										? (nativeSpeakers ? IDS_GEMINI_AUDIO : IDS_GEMINI_DEVICE)
+										: IDS_AUDIO_DEVICE ;
+			}
+			text += resource( executionResource) + L"  ·  " + resource( IDS_ESTIMATE) +
+					std::to_wstring( card.result->speakerCount) + L"\r\n" ;
 			const auto method = card.result->speakerMethod ; // 保存した方式を現在設定へ読み替えない
 			text += resource( !card.result->diarizationRequested	   ? IDS_NO_DIARIZATION
+							 : nativeSpeakers					   ? IDS_GEMINI_SPEAKER_METHOD
 							 : method == SpeakerMethod::NEMOTRON_3 ? IDS_NEMOTRON_3_METHOD
 							 : method == SpeakerMethod::SPECTRAL   ? IDS_SPECTRAL_METHOD
 																   : IDS_LEGACY_METHOD) +
@@ -5911,6 +6039,8 @@ class MainWindow final {
 		bool						 speakerCountEnabled = false ;
 		/// 選択された認識方式が同時発話の追加試用に対応するか
 		bool						 canReviewOverlap = false ;
+		/// Geminiによる自動話者分離だけを表示するか
+		bool						 gemini = false ;
 		/// 人数を戻したときにも使う、今回だけの同時発話分離の選択
 		bool						 reviewOverlap = true ;
 	} ;
@@ -5927,7 +6057,10 @@ class MainWindow final {
 	[[nodiscard]] bool askTranscriptionOptions( const std::filesystem::path	&input,
 											   std::optional<std::uint16_t> &minutes, EngineOptions &options)
 	{
-		const bool canChoose = options.diarization && options.speakerMethod != SpeakerMethod::NEMOTRON_3 ; // 今回の方式
+		const bool gemini = options.asrModel == AsrModel::GEMINI_AUDIO ; // 自動話者分離に固定する方式
+		const bool canChoose =
+			!gemini && options.diarization && options.speakerMethod != SpeakerMethod::NEMOTRON_3 ; // 今回の人数選択可否
+		int		   speakers = gemini ? 0 : options.expectedSpeakers ; // 確認中の人数。0は自動
 		const bool canReview = canChoose && options.asrModel == AsrModel::PARAKEET &&
 							   options.asrProfile == AsrProfile::QUALITY && options.speechFilter ; // 追加認識の対象
 		bool			   reviewOverlap = canReview ; // 対象の認識方式では分離を初期選択する
@@ -5937,16 +6070,17 @@ class MainWindow final {
 		static_cast<void>( input) ;
 		// 隔離試験だけは標準dialogの応答を置き換えられる
 		if( testHooks_.transcriptionOptions &&
-		   !testHooks_.transcriptionOptions( minutes, options.expectedSpeakers, canChoose, reviewOverlap)) {
+		   !testHooks_.transcriptionOptions( minutes, speakers, canChoose, reviewOverlap)) {
 			return false ;
 		}
 #else
 		// 隔離した明示診断の起動引数は従来どおり自動で認識経路へ送る
 		if( diagnosticLog_.currentMode()) {
+			applyGeminiSpeakerOptions( options) ;
 			return true ;
 		}
-		RecordingClockDialog state{this,	  minutes,	input.filename().wstring(), options.expectedSpeakers,
-								   canChoose, canReview} ; // 確認中だけ所有する入力値
+		RecordingClockDialog state{this,	  minutes, input.filename().wstring(), speakers, canChoose,
+								   canReview, gemini} ; // 確認中の入力値
 		const auto chosen = DialogBoxParamW( GetModuleHandleW( nullptr), MAKEINTRESOURCEW(IDD_TRANSCRIPTION_OPTIONS),
 											window_, recordingClockProc, reinterpret_cast<LPARAM>( &state)) ;
 		// ダイアログ生成失敗を取消しと区別する
@@ -5958,9 +6092,11 @@ class MainWindow final {
 			return false ;
 		}
 		minutes = state.minutes ;
-		options.expectedSpeakers = state.speakers ;
+		speakers = state.speakers ;
 		reviewOverlap = state.reviewOverlap ;
 #endif
+		options.expectedSpeakers = speakers ;
+		applyGeminiSpeakerOptions( options) ;
 		// 試用モデルは試用版の既知の同梱領域だけから読み、通常モデルとは独立に検証する
 		if( canReview && options.expectedSpeakers >= 2 && reviewOverlap) {
 			options.overlapModelRoot = modelRoot_ ;
@@ -6035,10 +6171,12 @@ class MainWindow final {
 					SetDlgItemTextW( window, IDC_TRANSCRIPTION_SPEAKER_LABEL,
 									resource( IDS_TRANSCRIPTION_SPEAKERS).c_str()) ;
 					const auto combo = GetDlgItem( window, IDC_TRANSCRIPTION_SPEAKERS) ; // このdialog内の標準非sort欄
-					// 0を自動とし、1〜20人を人数と同じindexへ登録する
-					for( int count = 0; count <= 20; ++count) {
-						const auto label = count == 0 ? resource( IDS_AUTO_SPEAKERS)
-													  : std::to_wstring( count) + resource( IDS_SPEAKER_COUNT) ;
+					const int  maximum = state->gemini ? 0 : 20 ; // Geminiは自動の一項目だけを登録
+					// 0を自動とし、人数を選べる方式では1〜20人を同じindexへ登録する
+					for( int count = 0; count <= maximum; ++count) {
+						const auto label = count == 0
+											   ? resource( state->gemini ? IDS_GEMINI_AUTO_SPEAKERS : IDS_AUTO_SPEAKERS)
+											   : std::to_wstring( count) + resource( IDS_SPEAKER_COUNT) ;
 						// 不完全な項目表で誤った人数を受け付けない
 						if( SendMessageW( combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>( label.c_str())) != count) {
 							EndDialog( window, -1) ;
@@ -6174,6 +6312,74 @@ class MainWindow final {
 			applyRecordingClock( target, state.minutes) ;
 		}
 	}
+
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 原文が確定した行で文字の置換を受付可能か調べます
+	 * @param[in] card 現在の認識結果と処理状態
+	 * @return 原文があり、この行に同時操作がなく履歴を利用できる場合true
+	 */
+	//------------------------------------------------------------------------------
+	[[nodiscard]] bool canReplaceTranscript( const FileCard &card) const
+	{
+		return !closing_ && historyReady_ && !rowOperation( card) && card.result && !card.result->lines.empty() &&
+			   (!card.apiAudio || card.apiAudio->terminal == ApiAudioTerminal::COMPLETED) ;
+	}
+
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 行に固定した置換ダイアログを開き、確認済みの規則を表示と履歴へ反映します
+	 * @param[in] target メニュー開始時の履歴IDと原文の所有者
+	 * @throws OperationError ダイアログ生成に失敗した場合。既存の規則は保持します
+	 */
+	//------------------------------------------------------------------------------
+	void showTranscriptReplacement( const RowActionTarget &target)
+	{
+		const auto index = resolveRow( target) ; // 同じ原文での操作だけを受け付ける
+		// 途中のAPI応答や削除済み行の原文は編集しない
+		if( index >= cards_.size() || !canReplaceTranscript( cards_[index])) {
+			return ;
+		}
+		// 読めない規則ファイルがある場合に上書きしない
+		if( replacementsCorrupt_) {
+			showMessage( IDS_TRANSCRIPT_REPLACE_FAILED) ;
+			return ;
+		}
+		const auto					original = cards_[index].replacements ; // ダイアログ開始時の規則版
+		TranscriptReplacementDialog state{target.source, original ? *original : TranscriptReplacements{}} ; // 同期所有
+		FollowupModalScope			modal( followupModalDepth_) ; // 置換操作へ他の案内を重ねない
+		const auto					chosen =
+			DialogBoxParamW( GetModuleHandleW( nullptr), MAKEINTRESOURCEW(IDD_TRANSCRIPT_REPLACE), window_,
+							transcriptReplacementProc, reinterpret_cast<LPARAM>( &state)) ; // Win32標準ダイアログ
+		// 生成失敗を、利用者による取消しや適用成功と混同しない
+		if( chosen == -1) {
+			throw OperationError( ErrorKind::INTERNAL, GetLastError()) ;
+		}
+		// 容量超過などで置換の確定に失敗した場合は元の状態を保持する
+		if( chosen == IDABORT) {
+			showMessage( IDS_TRANSCRIPT_REPLACE_FAILED) ;
+			return ;
+		}
+		const auto current = resolveRow( target) ; // modal中に原文が移り変わった場合は失効
+		// 他の規則版や処理中の原文へ途中で編集対象を変更しない
+		if( chosen != IDOK || current >= cards_.size() || !canReplaceTranscript( cards_[current]) ||
+		   cards_[current].replacements != original) {
+			return ;
+		}
+		auto &card = cards_[current] ; // 確認した行の現在の所有者
+		card.replacements =
+			state.rules.empty() ? nullptr : std::make_shared<const TranscriptReplacements>( std::move( state.rules)) ;
+		card.replacementsDirty = true ;
+		card.resultPreference = ResultPreference::ORIGINAL ;
+		card.apiText.showOriginal = true ;
+		// 現在の閲覧対象であれば置換後の原文を表示する
+		if( selected_ == current) {
+			comparisonShown_ = false ;
+			showCard() ;
+		}
+		saveHistory() ;
+	}
+
 	//------------------------------------------------------------------------------
 	/**
 	 * @brief 固定したfile内の話者を選び、保存済み表示名を編集欄へcopyします
@@ -6188,7 +6394,7 @@ class MainWindow final {
 	}
 	//------------------------------------------------------------------------------
 	/**
-	 * @brief 同じfile/sourceだけへ名前変更を適用します
+	 * @brief 同じfile/sourceへ名前変更を適用し、ダイアログを最新の原文に結び直します
 	 */
 	//------------------------------------------------------------------------------
 	void renameSpeaker()
@@ -6215,9 +6421,7 @@ class MainWindow final {
 		}
 		cards_[index].result = std::move( edited) ;
 		cards_[index].wholeText.source = cards_[index].result ;
-		ShowWindow( renameWindow_, SW_HIDE) ;
-		renameSource_.reset() ;
-		renameHistory_ = 0 ;
+		renameSource_ = cards_[index].result ; // 次の適用も同じ履歴の最新ownerで行う
 		// 別行の閲覧を勝手に切り替えず、同じ行だけを再描画します
 		if( selected_ == index) {
 			showCard() ;
@@ -6274,7 +6478,8 @@ class MainWindow final {
 	 * @param[in] wparam WM_COMMANDではLOWORDが操作ID、HIWORDがcontrol通知codeです。他の通知では使用しません
 	 * @param[in] lparam WM_INITDIALOGではdialog寿命中有効な非null MainWindow pointerを借用登録します。他の通知では使用しません
 	 * @return 初期化/close/Esc/適用/有効な話者選択を処理したらTRUE、ownerなし・未処理・例外後はFALSEです。適用の保存完了を表しません
-	 * @note closeは非表示と対象ownerの解除だけを行います。操作例外は固定codeの通知へ変換し、UI threadのcallback外へ出しません
+	 * @note 適用は同じ録音のダイアログを維持します。closeは非表示と対象ownerの解除を行います
+	 * @note 操作例外は固定codeの通知へ変換し、UI threadのcallback外へ出しません
 	 */
 	//------------------------------------------------------------------------------
 	static INT_PTR CALLBACK renameProc( HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept
@@ -6469,7 +6674,11 @@ class MainWindow final {
 		}
 		// 字幕も元の送信区間である制約と部分原文を同じ明示保存操作へ表示します
 		if( cards_[selected_].apiAudio) {
-			auto title = resource( IDS_AUDIO_TIME_BASIS) ; // 本文へ注記を混ぜません
+			const auto &plan = cards_[selected_].apiAudio->plan ; // 表示している応答の保存済み条件
+			auto		title =
+				resource( plan.geminiSpeakerDiarization		   ? IDS_GEMINI_SPEAKER_TIME_BASIS
+						 : plan.version == K_GEMINI_AUDIO_PLAN ? IDS_GEMINI_TIME_BASIS
+															   : IDS_AUDIO_TIME_BASIS) ; // 本文と分ける時刻の説明
 			if( cards_[selected_].apiAudio->terminal != ApiAudioTerminal::COMPLETED) {
 				title += L" / " + resource( IDS_AUDIO_PARTIAL) ;
 			}
@@ -6575,6 +6784,7 @@ class MainWindow final {
 		save.output = path ;
 		save.source = cards_[selected_].result ;
 		save.recordingStartMinutes = cards_[selected_].recordingStartMinutes ;
+		save.replacements = cards_[selected_].replacements ;
 		save.formatted = cards_[selected_].reading.formatted ;
 		save.display = cardReadingDisplay( cards_[selected_]) ;
 		// 整形の補正語句へ字幕時刻を推測せず、原文選択を案内する
@@ -6948,12 +7158,46 @@ class MainWindow final {
 		collectUpdate() ;
 		collectHistoryEvent() ;
 		collectModelEvent() ;
+#if !defined(KOEFUDE_WINDOW_TESTING)
+		// 履歴が操作IDの下限を復元し、既存キー照会の受付枠が空いてから一度だけ読む
+		if( !closing_ && historyReady_ && !geminiKeyChecked_ && !geminiKeyOperation_) {
+			ApiCatalogJobRequest probe ; // PC内の固定資格情報だけを照会
+			probe.localOnly = true ;
+			probe.geminiKey = true ;
+			JobRequest job ;
+			job.payload = probe ;
+			geminiKeyOperation_ = controller_->submit( std::move( job)) ;
+			if( geminiKeyOperation_) {
+				geminiKeyChecked_ = true ;
+				nextOperationId_ = std::max( nextOperationId_, geminiKeyOperation_ + 1) ;
+				settingsWindow_.setGeminiKeyState( false, false, true, false) ;
+			}
+		}
+#endif
 		wholeTextPreparationWindow_.poll() ;
 		collectDocumentEvent() ;
 		bool changed = false ; // 選択カードの本文を再描画する必要がある場合true
 		bool apiHistoryChanged = false ; // 別行のACKでも既存表示選好の保存は維持します
 		// 最大8件の最新状態を一度だけ受領する
 		for( const auto &event : controller_->takeEvents()) {
+			// 同じGoogle資格情報の操作結果だけを設定へ反映します
+			if( geminiKeyOperation_ && event.id == geminiKeyOperation_) {
+				if( event.terminal) {
+					geminiKeyOperation_ = 0 ;
+					geminiKeyFailed_ = !event.succeeded ;
+					if( event.succeeded && event.apiCatalog) {
+						geminiKeyReady_ = event.apiCatalog->keyReady ;
+						geminiKeyPersisted_ = event.apiCatalog->keyPersisted ;
+						geminiKeyRevision_ = event.apiCatalog->catalog.keyRevision ;
+					} else if( event.succeeded && event.apiText) {
+						geminiKeyReady_ = event.apiText->keyReady ;
+						geminiKeyPersisted_ = event.apiText->keyPersisted ;
+						geminiKeyRevision_ = event.apiText->keyRevision ;
+					}
+					settingsWindow_.setGeminiKeyState( geminiKeyReady_, geminiKeyPersisted_, false, geminiKeyFailed_) ;
+				}
+				continue ;
+			}
 			// API終端は対象sourceとopを再照合し選択移動でも別カードへ適用しません
 			const bool direct = apiTextWindow_.directEvent( event.id) ; // 受領でactiveが解放される前
 			if( apiTextWindow_.receive( event)) {
@@ -7178,6 +7422,8 @@ class MainWindow final {
 				// typed/汎用の再開準備失敗は旧owner/recordを消しません
 				if( !preparation) {
 					found->result = event.result ;
+					found->replacements.reset() ; // 新しい認識結果へ旧規則を移さない
+					found->replacementsDirty = false ;
 					found->speakerText = {} ;
 					found->status.projection.reset() ;
 					if( event.apiAudio) {
@@ -7221,12 +7467,14 @@ class MainWindow final {
 										   ? IDS_NO_TEXT
 										   : IDS_COMPLETED ; // 成功時の結果分類
 				found->status = event.succeeded ? UiStatus{completed} : UiStatus{0, -1, event.error, event.code} ;
+				const bool inputFileMissing = inputErrorResource( event.error, event.code) == IDS_INPUT_FILE_MISSING ;
 				// 音声APIの部分終端/HTTP診断を通常GPU復旧案内から分離します
 				if( preparation) {
 					ApiAudioStatusView view ; // 今回の診断だけを表示し旧HTTPは保持recordに残す
 					view.ended = true ;
 					view.preparationFailed = true ;
 					view.code = event.code ;
+					view.inputFileMissing = inputFileMissing ;
 					view.terminal =
 						event.error == ErrorKind::CANCELLED ? ApiAudioTerminal::CANCELLED : ApiAudioTerminal::FAILURE ;
 					view.prefix = found->result && !found->result->lines.empty() ;
@@ -7242,6 +7490,7 @@ class MainWindow final {
 					ApiAudioStatusView view ; // plan成立前もlocal GPU復旧案内へ流しません
 					view.ended = true ;
 					view.code = event.code ;
+					view.inputFileMissing = inputFileMissing ;
 					view.saveFailed = event.error == ErrorKind::SAVE_FAILED ;
 					view.terminal =
 						event.error == ErrorKind::CANCELLED ? ApiAudioTerminal::CANCELLED : ApiAudioTerminal::FAILURE ;
@@ -7590,6 +7839,9 @@ class MainWindow final {
 			case IDC_SAVE:
 				chooseSave() ;
 				break ; // fileへの明示保存
+			case IDC_TRANSCRIPT_REPLACE:
+				showTranscriptReplacement( rowTarget()) ;
+				break ;
 			case IDC_RENAME:
 				showSpeakerRename( rowTarget()) ;
 				break ; // file内の表示名変更
@@ -7920,71 +8172,109 @@ class MainWindow final {
 	MainWindowTestHooks &testHooks_ ;
 #endif
 	/// 次jobに適用する話者分離方式
-	SpeakerMethod									 speakerMethod_ = K_DEFAULT_SPEAKER_METHOD ;
+	SpeakerMethod								speakerMethod_ = K_DEFAULT_SPEAKER_METHOD ;
 	/// 利用者指定の品質優先を初期選択する
-	AsrProfile										 asrProfile_ = AsrProfile::QUALITY ;
+	AsrProfile									asrProfile_ = AsrProfile::QUALITY ;
 	/// 独立した日本語評価を通った構成を初期選択
-	AsrModel										 asrModel_ = AsrModel::PARAKEET ;
+	AsrModel									asrModel_ = AsrModel::PARAKEET ;
 	/// CPU専用の選択をGPUモデルの設定へ持ち越さない
-	bool											 cpuOnlyAsr_ = false ;
+	bool										cpuOnlyAsr_ = false ;
 	/// GPU対応モデルで最後に選択したAuto/CPUの位置
-	LRESULT											 preferredBackend_ = 0 ;
+	LRESULT										preferredBackend_ = 0 ;
 	/// 旧Auto選好の読取り保持。新規実行には使いません
-	bool											 multilingualAutoLanguage_ = false ;
+	bool										multilingualAutoLanguage_ = false ;
 	/// Apply済みの次job設定
-	bool											 diarizationEnabled_ = true ;
+	bool										diarizationEnabled_ = true ;
 	/// Apply済みの任意人数、0は自動
-	int												 expectedSpeakers_ = K_DEFAULT_SPEAKER_COUNT ;
+	int											expectedSpeakers_ = K_DEFAULT_SPEAKER_COUNT ;
 	/// 次jobで発話がある区間を抽出して認識する
-	bool											 speechFilter_ = true ;
+	bool										speechFilter_ = true ;
 	/// ローカル文字起こしの適用済みクリアボイス選好
-	bool											 clearVoice_ = true ;
+	bool										clearVoice_ = true ;
 	/// resize時も保持する現在fileの説明
-	std::wstring									 chatHeading_ ;
+	std::wstring								chatHeading_ ;
 	/// 推論なしの最新表示準備worker
-	std::unique_ptr<ChatDocumentController>			 documents_ ;
+	std::unique_ptr<ChatDocumentController>		documents_ ;
 	/// 選択カードだけの所有cache
-	std::shared_ptr<const PreparedChatDocument>		 document_ ;
+	std::shared_ptr<const PreparedChatDocument> document_ ;
 	/// 最新IDに対応する描画条件
-	std::optional<ChatDocumentRequest>				 documentRequest_ ;
+	std::optional<ChatDocumentRequest>			documentRequest_ ;
 	/// 0は表示待機なし
-	std::uint64_t									 documentOperation_ = 0 ;
+	std::uint64_t								documentOperation_ = 0 ;
 	/// 同じ版のresizeだけ選択/scroll保持
-	bool											 preserveDocumentView_ = false ;
+	bool										preserveDocumentView_ = false ;
 	/// 比較中の同じ行。0は標準表示
-	std::uint64_t									 compareHistory_ = 0 ;
+	std::uint64_t								compareHistory_ = 0 ;
 	/// 比較sourceの所有identity
-	std::shared_ptr<const Transcript>				 compareSource_ ;
+	std::shared_ptr<const Transcript>			compareSource_ ;
 	/// 保存API候補の所有identity
-	std::shared_ptr<const ApiTextAttempt>			 compareCandidate_ ;
+	std::shared_ptr<const ApiTextAttempt>		compareCandidate_ ;
 	/// 前回layoutとの比較用、非永続
-	bool											 comparisonShown_ = false ;
+	bool										comparisonShown_ = false ;
 	/// 保存済み整形結果がある時だけ表示行を確保
-	bool											 readingControlsShown_ = false ;
+	bool										readingControlsShown_ = false ;
 	/// Window破棄前に終了確認するworker
-	std::unique_ptr<JobController>					 controller_ ;
+	std::unique_ptr<JobController>				controller_ ;
 	/// 本文I/Oと最後の保存を担う独立worker
-	std::unique_ptr<HistoryController>				 history_ ;
+	std::unique_ptr<HistoryController>			history_ ;
 	/// 終了確認するモデル専用worker
-	std::unique_ptr<ModelPreparationController>		 preparation_ ;
+	std::unique_ptr<ModelPreparationController> preparation_ ;
 	/// report再構築の同期通知guard
-	bool											 refreshingHistory_ = false ;
+	bool										refreshingHistory_ = false ;
 	/// 通常行の最終状態が属する安定履歴ID
-	std::uint64_t									 apiStatusHistory_ = 0 ;
+	std::uint64_t								apiStatusHistory_ = 0 ;
 	/// 同IDでも別原文へ進捗/終端を混ぜない
-	std::shared_ptr<const Transcript>				 apiStatusSource_ ;
+	std::shared_ptr<const Transcript>			apiStatusSource_ ;
 	/// 通常行API操作の段階・終端、本文/秘密を含みません
-	UiStatus										 apiStatus_ ;
+	UiStatus									apiStatus_ ;
 	/// 非永続の一件時計、同じ行/op/sourceだけ
-	ApiTextProgressClock							 apiClock_ ;
+	ApiTextProgressClock						apiClock_ ;
 	/// 同じjob workerに接続する独立設定/通常行操作
-	ApiTextCorrectionWindow							 apiTextWindow_ ;
+	ApiTextCorrectionWindow						apiTextWindow_ ;
 	/// 非永続、最大32案内/一続行
-	ParakeetApiFollowup								 parakeetFollowup_ ;
+	ParakeetApiFollowup							parakeetFollowup_ ;
 	/// UI threadの自所有modalだけ
-	mutable unsigned								 followupModalDepth_ = 0 ;
+	mutable unsigned							followupModalDepth_ = 0 ;
 	/// 受付前のファイル確認を重ねて開かないための専用modal深さ
-	unsigned										 transcriptionPromptDepth_ = 0 ;
+	unsigned									transcriptionPromptDepth_ = 0 ;
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 選んだ音声providerの資格情報が受付可能かを確認します
+	 * @param[in] gemini trueはGoogle、falseはOpenAI
+	 * @return キーが準備済みであればtrue
+	 */
+	//------------------------------------------------------------------------------
+	bool										audioCredentialsReady( bool gemini) const noexcept
+	{
+		return gemini ? geminiKeyReady_ && !geminiKeyOperation_ && !geminiKeyFailed_ : apiTextWindow_.audioReady() ;
+	}
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 選んだproviderのキー世代を返します
+	 * @param[in] gemini trueはGoogle、falseはOpenAI
+	 * @return workerで照合するprocess内のキー世代
+	 */
+	//------------------------------------------------------------------------------
+	std::uint64_t audioKeyRevision( bool gemini) const noexcept
+	{
+		return gemini ? geminiKeyRevision_ : apiTextWindow_.audioCatalog().keyRevision ;
+	}
+	/// Google資格情報の終端と設定画面を結び付ける操作ID
+	std::uint64_t									 geminiKeyOperation_ = 0 ;
+	/// Google専用キーのprocess内世代
+	std::uint64_t									 geminiKeyRevision_ = 0 ;
+	/// Googleの起動時照会または明示操作を受付済み
+	bool											 geminiKeyChecked_ = false ;
+	/// Google用キーの登録有無
+	bool											 geminiKeyReady_ = false ;
+	/// Google用キーのWindows資格情報への保存有無
+	bool											 geminiKeyPersisted_ = false ;
+	/// Google用キーの直近操作の失敗有無
+	bool											 geminiKeyFailed_ = false ;
+	/// 起動中に有効なGoogle用資格情報保管
+	std::shared_ptr<IApiKeyStore>					 geminiKeys_ ;
+	/// 起動中に有効なGoogle用キー世代
+	std::shared_ptr<ApiModelCatalog>				 geminiCatalog_ ;
 	/// 同じAPI設定を借用する四tab
 	SettingsWindow									 settingsWindow_{apiTextWindow_} ;
 	/// 単独network/hash/trust worker
@@ -8055,6 +8345,8 @@ class MainWindow final {
 	std::uint64_t									 nextOperationId_ = 1 ;
 	/// rawは閲覧可能なまま派生保存だけを拒否
 	bool											 speakerTextCorrupt_ = false ;
+	/// 破損した規則ファイルの上書きを防ぐ
+	bool											 replacementsCorrupt_ = false ;
 	/// 設定Applyとは別の明示補助準備
 	std::optional<EngineOptions>					 projectionModelOptions_ ;
 	/// 準備中も小tokenだけ

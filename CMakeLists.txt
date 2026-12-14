@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(KoeFude VERSION 1.2.0 LANGUAGES C CXX RC)
+project(KoeFude VERSION 1.3.0 LANGUAGES C CXX RC)
 
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "KoeFude requires Windows, MSVC, and an x64 toolchain.")
@@ -143,6 +143,8 @@ add_library(koefude_core STATIC
     src/platform/api_text_http.cpp
     src/platform/api_audio_http.cpp
     src/core/api_audio_transcription.cpp
+    src/core/gemini_audio_wire.cpp
+    src/core/gemini_speaker_attribution.cpp
     src/inference/api_audio_transcriber.cpp
     src/inference/api_audio_pipeline.cpp
     src/platform/api_text_store.cpp
@@ -153,6 +155,7 @@ add_library(koefude_core STATIC
     src/core/job_controller.cpp
     src/core/pipeline.cpp
     src/core/reading_view.cpp
+    src/core/transcript_replace.cpp
     src/core/reading_session.cpp
     src/core/whole_text_persistence.cpp
     src/platform/whole_text_persistence_store.cpp
@@ -328,4 +331,3 @@ if(KOEFUDE_WHISPER_CPU_RUNTIME)
                 "$<TARGET_FILE_DIR:${target}>" VERBATIM)
     endforeach()
 endif()
-

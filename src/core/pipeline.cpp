@@ -5,7 +5,7 @@
  *
  * @file pipeline.cpp
  * @brief 音声処理と話者付き結果の組立てを、UIから独立して実行します
- * @version 1.2.0
+ * @version 1.3.0
  * @date 2026/09/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -33,6 +33,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463の通常本文と独立した同時発話の追加再認識を接続
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469の検証済みの語時刻だけからGeminiの話者帰属を作る
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -300,7 +301,8 @@ std::vector<TranscriptLine> assembleTranscript( const std::span<const TextSegmen
 				std::map<int, std::int64_t> overlaps ; // 話者ごとの重なり時間（ms）
 				std::map<int, std::int64_t> coveredEnd ; // 同じ話者の重複を二重集計しない終端
 				// 部分本文の終了前に始まるturnだけを比較する
-				for( std::size_t index = partFirstTurn; index < sortedTurns.size() && sortedTurns[index].startMs < endMs;
+				for( std::size_t index = partFirstTurn; index < sortedTurns.size() && sortedTurns[index].startMs < endMs &&
+													   (!segment.strictAttribution || !segment.tokens.empty());
 					++index) {
 					checkCancelled( stop) ;
 					// 大量の重複区間でもworkerを無制限に占有しない
@@ -345,7 +347,7 @@ std::vector<TranscriptLine> assembleTranscript( const std::span<const TextSegmen
 			continue ;
 		}
 		int	 firstSpeaker = -1 ; // 親区間へ正の時間で重なる最初の音声cluster
-		bool hasSpeakerChange = false ; // 複数clusterがあればtoken時刻で交代を分ける
+		bool hasSpeakerChange = segment.strictAttribution ; // 語時刻を優先する構成は単独話者でも照合する
 		// 短い別話者も残すため、候補の時間しきい値を適用する前に交代の有無を調べる
 		for( std::size_t index = firstTurn; index < sortedTurns.size() && sortedTurns[index].startMs < segment.endMs;
 			++index) { // 親ASR区間と交差し得る音声turn

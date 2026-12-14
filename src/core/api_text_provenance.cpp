@@ -5,7 +5,7 @@
  *
  * @file api_text_provenance.cpp
  * @brief 保存snapshotから要求モデルと実応答モデルを区別します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/11/08
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -23,6 +23,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGeminiの固定出所名を返す
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -72,6 +73,8 @@ std::string_view baseName( ApiProvenanceModel model) noexcept
 			return "gpt-6-luna" ; // 既存互換profile
 		case ApiProvenanceModel::GPT61_TERRA:
 			return "gpt-6.1-terra" ; // ADR1350の確認済み互換profile
+		case ApiProvenanceModel::GEMINI_TRANSCRIBE_1:
+			return "gemini-transcribe-1" ; // Google音声専用の固定ID
 		case ApiProvenanceModel::GPT_TRANSCRIBE:
 			return "gpt-transcribe" ; // 音声用途の固定ID
 		case ApiProvenanceModel::MISSING:
@@ -294,7 +297,7 @@ ApiTextJobCompletion runApiTextJobLogged( const ApiTextCorrectionJobRequest &req
 		if( enabled) {
 			const auto &record =
 				result.persistence.operationId ? result.persistence.record : request.record ; // 同要求の所有値
-			auto attempt = request.action == ApiTextAction::CORRECTED ? record.adopted : record.latest ; // 同owner
+			auto	   attempt = request.action == ApiTextAction::CORRECTED ? record.adopted : record.latest ; // 同owner
 			const bool sending =
 				request.action == ApiTextAction::SEND || request.action == ApiTextAction::IMPROVE ; // 今回送信だけ
 			// 送信前拒否に以前の採用Aを要求Bの成功出所として割り当てません

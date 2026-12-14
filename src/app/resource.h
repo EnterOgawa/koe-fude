@@ -6,7 +6,7 @@
  *
  * @file resource.h
  * @brief UI表示resourceとcontrol IDを定義します
- * @version 1.2.0
+ * @version 1.3.0
  *
  * @date 2026/09/09
  * @author Shunji Ogawa
@@ -73,6 +73,12 @@
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1457のクリアボイスを接続
  * 1.2.0 Shunji Ogawa 2026/12/03 ADR1463の同時発話の試験ダイアログの識別子を追加
  * 1.2.0 Shunji Ogawa 2026/12/04 ADR1467の再文字起こしのモデル確認待ちを追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGemini設定と確認表示のresourceを定義
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1471のGeminiキー変更ボタンを追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1473のGemini話者分離の設定と表示の識別子を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1474の原文置換用の識別子を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477のGeminiの話者案内用の識別子を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGeminiクリアボイスの確認と使用状態の識別子を追加
  * </pre>
  */
 
@@ -1347,3 +1353,50 @@
 #define IDS_OVERLAP_REVIEW_NO_TEXT 3637 // 片方だけ認識できなかった場合
 #define IDS_SHORT_OVERLAP_REVIEW 3638 // 試用の処理中状態
 #define IDS_RETRANSCRIBE_CHECKING_MODEL 3639 // 再文字起こしの検査待ち状態
+
+#define IDS_GEMINI_AUDIO 3640 // Google音声のモデル名
+#define IDS_GEMINI_AUDIO_PROFILE 3641 // Google音声の長時間profile
+#define IDS_GEMINI_NOTICE 3642 // Googleへの音声送信と東京以外を含み得る処理先の説明
+#define IDC_GEMINI_KEY_LABEL 3643 // Gemini APIキーの説明
+#define IDC_GEMINI_KEY 3644 // Gemini APIキーの伏せ字入力
+#define IDC_GEMINI_PERSIST 3645 // Gemini APIキーの永続化を選択
+#define IDC_GEMINI_REGISTER 3646 // Gemini APIキーの明示登録
+#define IDC_GEMINI_ERASE 3647 // Gemini APIキーの明示削除
+#define IDC_GEMINI_STATE 3648 // Gemini APIキーの操作状態
+#define IDS_GEMINI_KEY_LABEL 3649 // Gemini APIキーの入力ラベル
+#define IDS_GEMINI_PERSIST 3650 // Gemini APIキーの保存選択
+#define IDS_GEMINI_REGISTER 3651 // Gemini APIキーの登録ボタン
+#define IDS_GEMINI_ERASE 3652 // Gemini APIキーの削除ボタン
+#define IDS_GEMINI_KEY_SESSION 3653 // 有効な起動内設定
+#define IDS_GEMINI_KEY_SAVED 3654 // Windowsへ保存済み
+#define IDS_GEMINI_KEY_MISSING 3655 // 未設定と設定場所
+#define IDS_GEMINI_KEY_ERROR 3656 // 資格情報の読取または設定失敗
+#define IDS_GEMINI_KEY_BUSY 3657 // 資格情報を処理中
+#define IDS_GEMINI_SEND_CONFIRM 3658 // 明示送信と費用の確認
+#define IDS_GEMINI_TIME_BASIS 3659 // 単語時刻とローカル話者の表示
+#define IDS_GEMINI_ACTUAL_VERIFIED 3660 // 実モデルの厳密一致
+#define IDS_GEMINI_DEVICE 3661 // Google音声認識の実行先と話者処理
+#define IDS_GEMINI_COVERAGE_WARNING 3662 // 発話範囲と最終単語時刻の差
+#define IDS_GEMINI_REPLACE 3663 // 登録済みのGeminiキーを置き換えるボタン
+#define IDS_GEMINI_AUTO_SPEAKERS 3664 // 録音ごとのGoogle話者分離の選択肢
+#define IDS_GEMINI_SPEAKER_CONFIRM 3665 // 文字起こしと話者分離をGoogleへ依頼する確認
+#define IDS_GEMINI_SPEAKER_METHOD 3666 // Gemini話者分離と録音内の番号照合の表示
+#define IDS_GEMINI_SPEAKER_TIME_BASIS 3667 // Googleの話者と検証済みの単語時刻
+#define IDS_GEMINI_SPEAKER_COVERAGE 3668 // Googleから話者を取得できた窓数の表示
+#define IDC_TRANSCRIPT_REPLACE 3670 // 原文置換を開くメニュー
+#define IDD_TRANSCRIPT_REPLACE 3671 // 原文置換の入力ダイアログ
+#define IDC_TRANSCRIPT_REPLACE_FROM 3672 // 検索文字列
+#define IDC_TRANSCRIPT_REPLACE_TO 3673 // 置換文字列
+#define IDC_TRANSCRIPT_REPLACE_UNDO 3674 // 最後の置換を取り消す
+#define IDS_TRANSCRIPT_REPLACE_MENU 3675 // 原文置換メニューと表題
+#define IDS_TRANSCRIPT_REPLACE_CONFIRM 3676 // 一致件数に続く適用確認
+#define IDS_TRANSCRIPT_REPLACE_NO_MATCH 3677 // 一致なしの案内
+#define IDS_TRANSCRIPT_REPLACE_INVALID 3678 // 不正な入力の案内
+#define IDS_TRANSCRIPT_REPLACE_UNDO_CONFIRM 3679 // 置換取消しの確認
+#define IDS_TRANSCRIPT_REPLACE_FAILED 3680 // 置換を受け付けられなかった場合の案内
+#define IDS_TRANSCRIPT_REPLACE_UNSAVED 3681 // 未保存の置換を保持する削除拒否
+#define IDC_GEMINI_SPEAKER_NOTE 3682 // 設定の話者タブに表示する自動分離の説明
+#define IDS_GEMINI_SPEAKER_NOTE 3683 // Geminiの固定話者設定を示す説明
+#define IDS_GEMINI_CLEAR_VOICE_CONFIRM 3684 // クリアボイスで処理した音声の送信確認
+#define IDS_GEMINI_CLEAR_VOICE_ON 3685 // 保存結果のクリアボイス有効表示
+#define IDS_GEMINI_CLEAR_VOICE_OFF 3686 // 保存結果のクリアボイス無効表示

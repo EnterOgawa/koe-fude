@@ -5,7 +5,7 @@
  *
  * @file api_audio_transcription.h
  * @brief 明示音声APIの有界plan、応答、料金、耐久終端を定義します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/11/09
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -21,6 +21,10 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1428の関数ヘッダーを上下区切り線と複数行へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGeminiの固定識別子と語時刻型を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1473のGoogle話者付きの語と再開条件を定義
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1477の新規計画と旧計画の役割を整理
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1478のGeminiの処理後PCM照合値を送信計画へ追加
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -30,6 +34,7 @@
 #include "core/engines.h"
 #include "core/pipeline.h"
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -40,6 +45,10 @@
 #include <vector>
 
 namespace koefude {
+constexpr std::string_view K_GEMINI_AUDIO_MODEL = "gemini-transcribe-1" ; // 固定Googleモデル
+constexpr std::string_view K_GEMINI_AUDIO_PRICE = "https://aistudio.google.com/docs/pricing#gemini-transcribe-1" ;
+constexpr std::uint32_t	   K_GEMINI_AUDIO_PLAN = 3 ; // 本文の語時刻を保持するGoogle送信plan
+constexpr std::int64_t	   K_GEMINI_PRICE_MICRO_PER_MIN = 3200 ; // 公開された参考見積もり
 constexpr std::string_view K_API_AUDIO_MODEL = "gpt-transcribe" ; // 単一registryへ照合する要求ID
 constexpr std::uint64_t	   K_API_AUDIO_WINDOW_SAMPLES = 600ULL * K_SAMPLE_RATE ; // 一窓、全録音上限ではない
 constexpr std::uint64_t	   K_API_AUDIO_CONTEXT_SAMPLES = 120ULL * K_SAMPLE_RATE ; // 新規送信buffer上限
@@ -79,25 +88,31 @@ struct ApiAudioPriceSnapshot {
 /** @brief 全音声の同一性と非重複窓をPOST前に固定します */
 struct ApiAudioPlan {
 	/// 1従来話者境界、2文脈90秒。旧digestは維持
-	std::uint32_t				version = 1 ;
+	std::uint32_t				 version = 1 ;
 	/// 全PCMを有界走査した証拠
-	DecodedPcmIdentity			pcm ;
+	DecodedPcmIdentity			 pcm ;
+	/// クリアボイスを使ったGeminiの全送信元PCMのSHA-256。空は前処理なし
+	std::optional<ApiTextDigest> clearVoicePcmSha256 ;
 	/// falseだけlanguages[]=ja
-	bool						autoLanguage = false ;
+	bool						 autoLanguage = false ;
 	/// 選択時のCPU話者解析
-	bool						diarization = true ;
+	bool						 diarization = true ;
+	/// 自動人数のGeminiで同じ要求に話者分離を含める
+	bool						 geminiSpeakerDiarization = false ;
+	/// 窓をまたぐ話者番号の照合に使う録音全体のPC内推定。Googleには送らない
+	std::vector<SpeakerTurn>	 speakerReference ;
 	/// VADの選択
-	bool						speechFilter = true ;
+	bool						 speechFilter = true ;
 	/// 元sample順、最大50,000
-	std::vector<ApiAudioWindow> windows ;
+	std::vector<ApiAudioWindow>	 windows ;
 	/// 無音gap結合を含む全送信時間
-	std::uint64_t				sendSamples = 0 ;
+	std::uint64_t				 sendSamples = 0 ;
 	/// 当操作で有効だった出典
-	ApiAudioPriceSnapshot		price ;
+	ApiAudioPriceSnapshot		 price ;
 	/// 全plan概算、実請求ではない
-	std::uint64_t				estimateMicroUsd = 0 ;
+	std::uint64_t				 estimateMicroUsd = 0 ;
 	/// PCM/設定/料金/全窓の束縛
-	ApiTextDigest				digest{} ;
+	ApiTextDigest				 digest{} ;
 } ;
 /** @brief APIが通知した利用量の形式です */
 enum class ApiAudioUsageKind : std::uint32_t {
@@ -140,6 +155,27 @@ enum class ApiAudioModelReport : std::uint32_t {
 	/// 未知IDを保存・表示せず料金だけ保留
 	UNVERIFIED
 } ;
+/** @brief Gemini応答で検証した窓内の語・時刻・話者の対応です */
+struct ApiAudioSpeakerToken {
+	/// 送信窓の先頭からの開始時刻（ms）
+	std::int64_t startMs = 0 ;
+	/// 送信窓の先頭からの終了時刻（ms）
+	std::int64_t endMs = 0 ;
+	/// 窓の完全なUTF-8本文内の先頭byte位置
+	std::size_t	 textBegin = 0 ;
+	/// 窓の完全なUTF-8本文内の終端byte位置（排他的）
+	std::size_t	 textEnd = 0 ;
+	/// 窓内のGoogle話者番号（0～7）
+	int			 speaker = 0 ;
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief 保存済みの同じ語の対応を比較します
+	 * @param[in] other 比較する別の語
+	 * @return 時刻、本文の範囲、窓内話者がすべて一致すればtrue
+	 */
+	//------------------------------------------------------------------------------
+	bool		 operator==( const ApiAudioSpeakerToken &other) const = default ;
+} ;
 /** @brief 一音声区間の保存可能な完全応答または固定診断です */
 struct ApiAudioChunkResult {
 	/// plan内0始まり位置
@@ -162,6 +198,12 @@ struct ApiAudioChunkResult {
 	std::uint32_t							code = 0 ;
 	/// 既知enumだけ
 	ApiTextHttpError						httpError = ApiTextHttpError::UNKNOWN ;
+	/// Geminiが返した窓内msと正本UTF-8の対応
+	std::vector<TextToken>					tokens ;
+	/// 本文と時刻を検証できたGoogle話者付きの語
+	std::vector<ApiAudioSpeakerToken>		speakerTokens ;
+	/// 終端側に時刻付き本文と照合できない発話の検出が続いた
+	bool									coverageWarning = false ;
 	//------------------------------------------------------------------------------
 	/**
 	 * @brief 保存prefixを比較します
@@ -197,14 +239,16 @@ class IApiAudioHttpTransport {
 	 * @param[in] samples 有限16kHz mono、最大600秒
 	 * @param[in] autoLanguage 日本語hintを省略するか
 	 * @param[in] key 秘密borrow
-	 * @param[in] stop 協調取消し
+ * @param[in] stop 協調取消し
 	 * @param[in] deadline 当窓の期限
+	 * @param[in] speakerDiarization Googleの逐語応答に話者を要求する場合true
 	 * @return 有界終端
 	 */
 	//------------------------------------------------------------------------------
 	[[nodiscard]] virtual ApiAudioHttpResponse post( std::span<const float> samples, bool autoLanguage,
 													const ApiKeySecret &key, std::stop_token stop,
-													std::chrono::steady_clock::time_point deadline) = 0 ;
+													std::chrono::steady_clock::time_point deadline,
+													bool speakerDiarization = false) = 0 ;
 } ;
 /** @brief 完全JSON検証までを一同期呼出しへ閉じ込めます */
 class IApiAudioTranscriber {
@@ -222,11 +266,13 @@ class IApiAudioTranscriber {
 	 * @param[in] autoLanguage 言語選択
 	 * @param[in] key 秘密borrow
 	 * @param[in] stop 取消し
+	 * @param[in] speakerDiarization 保存計画で確定したGoogleの話者分離を使う場合true
 	 * @return 完全本文または本文なしの固定診断。自動再送しません
 	 */
 	//------------------------------------------------------------------------------
 	[[nodiscard]] virtual ApiAudioChunkResult transcribe( std::span<const float> samples, bool autoLanguage,
-														 const ApiKeySecret &key, std::stop_token stop) = 0 ;
+														 const ApiKeySecret &key, std::stop_token stop,
+														 bool speakerDiarization = false) = 0 ;
 } ;
 /** @brief 通常の成功と部分原文を伴う失敗を分離します */
 enum class ApiAudioTerminal : std::uint32_t {
@@ -448,8 +494,9 @@ struct ApiAudioJobCompletion {
  * @param[in] turns 全fileの音声cluster
  * @param[in] options 固定設定
  * @param[in] price 有効料金
- * @param[in] pcm 実測同一性
+ * @param[in] pcm 前処理前の正規化PCMの実測同一性
  * @param[in] stop 取消し
+ * @param[in] clearVoicePcmSha256 Geminiの前処理後PCMのSHA-256。前処理なしなら未設定
  * @return 全窓検証済みplan
  * @throws OperationError 不正/上限
  */
@@ -457,7 +504,8 @@ struct ApiAudioJobCompletion {
 [[nodiscard]] ApiAudioPlan		  makeApiAudioPlan( const AudioData &audio, std::span<const AsrSampleWindow> speech,
 												   std::span<const SpeakerTurn> turns, const EngineOptions &options,
 												   const ApiAudioPriceSnapshot &price, const DecodedPcmIdentity &pcm,
-												   std::stop_token stop = {}) ;
+												   std::stop_token				stop = {},
+												   std::optional<ApiTextDigest> clearVoicePcmSha256 = std::nullopt) ;
 //------------------------------------------------------------------------------
 /**
  * @brief 総送信sample数と分単価から、端数を切り上げた料金概算を計算します
@@ -618,24 +666,39 @@ void											 syncApiAudioAttempt( ApiAudioRecord &record) ;
  * @brief 完全応答を各窓へ一度だけ組み立てます
  * @param[in] record 同じplan/prefix
  * @param[in] turns 全fileの音響turn
- * @return 本文未分配の原文行
+ * @param[out] nativeTurns Google話者分離による表示区間の保存先。NULLなら不要
+ * @return 元の完全応答本文を保持する時系列の表示行
  */
 //------------------------------------------------------------------------------
 [[nodiscard]] std::vector<TranscriptLine>			  assembleApiAudioTranscript( const ApiAudioRecord		 &record,
-																				 std::span<const SpeakerTurn> turns) ;
+																				 std::span<const SpeakerTurn> turns,
+																				 std::vector<SpeakerTurn> *nativeTurns = nullptr) ;
+//------------------------------------------------------------------------------
+/**
+ * @brief Geminiの窓内話者と録音全体のPC内推定を照合して表示行を作ります
+ * @param[in] record 同じ録音の検証済み計画と応答prefix
+ * @param[out] nativeTurns NULL以外なら採用した話者区間で置き換えます
+ * @return 完全応答の元本文を一度ずつ保持し、窓をまたぐ話者番号を照合した表示行
+ */
+//------------------------------------------------------------------------------
+[[nodiscard]] std::vector<TranscriptLine>			  assembleGeminiSpeakerTranscript( const ApiAudioRecord	   &record,
+																					  std::vector<SpeakerTurn> *nativeTurns) ;
 //------------------------------------------------------------------------------
 /**
  * @brief 固定WinHTTP音声transportを作ります
+ * @param[in] gemini trueはGoogle、falseはOpenAIを選びます
  * @return worker専用owner
  */
 //------------------------------------------------------------------------------
-[[nodiscard]] std::unique_ptr<IApiAudioHttpTransport> makeApiAudioHttp() ;
+[[nodiscard]] std::unique_ptr<IApiAudioHttpTransport> makeApiAudioHttp( bool gemini = false) ;
 //------------------------------------------------------------------------------
 /**
  * @brief 同期providerを作ります
  * @param[in,out] http 呼出しより長寿命のborrow
+ * @param[in] gemini Googleの応答形式を選ぶ場合はtrue
  * @return 所有provider
  */
 //------------------------------------------------------------------------------
-[[nodiscard]] std::unique_ptr<IApiAudioTranscriber>	  makeApiAudioTranscriber( IApiAudioHttpTransport &http) ;
+[[nodiscard]] std::unique_ptr<IApiAudioTranscriber>	  makeApiAudioTranscriber( IApiAudioHttpTransport &http,
+																			  bool					  gemini = false) ;
 } // namespace koefude

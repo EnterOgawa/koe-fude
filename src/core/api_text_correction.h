@@ -5,7 +5,7 @@
  *
  * @file api_text_correction.h
  * @brief 明示選択した原文を送るAPI補正の所有契約を定義します
- * @version 1.1.0
+ * @version 1.3.0
  * @date 2026/11/08
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -29,6 +29,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
  * 1.0.0 Shunji Ogawa 2026/11/17 ADR1447の任意録音開始時刻と連続話者見出しを接続
  * 1.1.0 Shunji Ogawa 2026/11/17 ADR1448の録音開始時刻対応版1.1.0へ版を整合
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGoogle用キー操作の受付を分離
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -532,6 +533,8 @@ struct ApiTextCorrectionJobRequest {
 	std::filesystem::path						 exportPath ;
 	/// EXPORTだけの共有所有表示全文。受付後の時計変更から独立
 	std::shared_ptr<const ApiTextRenderedExport> renderedExport ;
+	/// Google専用の登録または削除だけを行う
+	bool										 geminiKey = false ;
 } ;
 /** @brief API workerの型付き終端です */
 struct ApiTextJobCompletion {
@@ -657,10 +660,11 @@ struct ApiTextJobCompletion {
 //------------------------------------------------------------------------------
 /**
  * @brief 固定Windows保管を作ります
+ * @param[in] gemini Googleの資格情報を扱う場合はtrue
  * @return worker専用owner
  */
 //------------------------------------------------------------------------------
-[[nodiscard]] std::unique_ptr<IApiKeyStore>		 makeApiKeyStore() ;
+[[nodiscard]] std::unique_ptr<IApiKeyStore>		 makeApiKeyStore( bool gemini = false) ;
 //------------------------------------------------------------------------------
 /**
  * @brief 固定WinHTTP transportを作ります

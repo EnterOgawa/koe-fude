@@ -5,7 +5,7 @@
  *
  * @file api_audio_http.cpp
  * @brief 固定HTTPSへの単発送信をasync WinHTTPへ接続します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/11/08
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -21,10 +21,13 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGemini専用の固定HTTPS送信先と認証を追加
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1473の固定Google要求に話者分離の選択を接続
  * </pre>
  */
 //------------------------------------------------------------------------------
 #include "core/api_audio_transcription.h"
+#include "core/gemini_audio_wire.h"
 #include "platform/win_helpers.h"
 #include <span>
 #include <algorithm>
@@ -119,12 +122,23 @@ class ApiAudioHttp final : public IApiAudioHttpTransport {
 	public:
 	//------------------------------------------------------------------------------
 	/**
+	 * @brief 一回のjobに固定した送信先を保持します
+	 * @param[in] gemini trueならGoogle、falseならOpenAIです
+	 */
+	//------------------------------------------------------------------------------
+	explicit ApiAudioHttp( bool gemini) : gemini_( gemini)
+	{
+	}
+
+	//------------------------------------------------------------------------------
+	/**
 	 * @brief 一窓のPCMを内部WAV/multipartへ変換し、固定audio/transcriptionsへ一回だけPOSTします
 	 * @param[in] samples 同期中だけ借用する16kHz mono float列です。1〜9,600,000sample（600秒）、各値は有限で[-1,1]とします
 	 * @param[in] autoLanguage trueなら言語hintを省略し、falseならlanguages[]=jaを送ります。認識言語の返答を保証する指定ではありません
 	 * @param[in] key callerが復帰まで保持するAPI秘密へのborrowです。Authorizationの一時copyを作り、秘密ownerを移譲・永続化しません
 	 * @param[in] stop 送信前と完了待機中の取消しtokenです。送信後の取消しはサーバー側の処理/課金停止を保証しません
 	 * @param[in] operationDeadline steady_clock上の当窓の絶対期限です。完了待機は内部設定時のnow+600秒との早い方を照合します
+	 * @param[in] speakerDiarization Googleの同じ要求へ話者分離を含める場合true
 	 * @return attempted（SendRequestを呼んだ事実）、status（取得済みHTTP、未取得0）、error（通信/取消し/期限等のcode）と
 	 * 最大1MiBの受信bodyを所有するDTOです。error=0はこの層のエラー未記録で、HTTP成功や生成/保存成功そのものではありません
 	 * @note 通常はbodyのEOFまで読みますが、error時は部分bodyが残り得ます。完全取得bitやJSON検証/保存ACKは含まず、後段で判定します
@@ -133,7 +147,8 @@ class ApiAudioHttp final : public IApiAudioHttpTransport {
 	 */
 	//------------------------------------------------------------------------------
 	ApiAudioHttpResponse post( std::span<const float> samples, bool autoLanguage, const ApiKeySecret &key,
-							  std::stop_token stop, std::chrono::steady_clock::time_point operationDeadline) override
+							  std::stop_token stop, std::chrono::steady_clock::time_point operationDeadline,
+							  bool speakerDiarization) override
 	{
 		ApiAudioHttpResponse response ; // 失敗時もattemptedを保持
 		bool				 eof = false ; // 正常な本文EOFの事実
@@ -190,7 +205,8 @@ class ApiAudioHttp final : public IApiAudioHttpTransport {
 				}
 			} audioBody ;
 			audioBody.wav = makeApiAudioWav( samples) ;
-			audioBody.body = makeApiAudioMultipart( audioBody.wav, autoLanguage, boundary) ;
+			audioBody.body = gemini_ ? makeGeminiAudioBody( audioBody.wav, speakerDiarization)
+									 : makeApiAudioMultipart( audioBody.wav, autoLanguage, boundary) ;
 			const std::string_view body = audioBody.body ; // request closingより長寿命のborrow
 			// 一job内でだけsession/connectionをlazyに再利用します
 			if( !session_) {
@@ -204,15 +220,17 @@ class ApiAudioHttp final : public IApiAudioHttpTransport {
 			}
 			// 同じ固定hostだけへ接続します
 			if( !connection_) {
-				connection_.reset( WinHttpConnect( session_.get(), L"api.openai.com", 443, 0)) ;
+				connection_.reset( WinHttpConnect(
+					session_.get(), gemini_ ? L"generativelanguage.googleapis.com" : L"api.openai.com", 443, 0)) ;
 				if( !connection_) {
 					response.error = GetLastError() ;
 					return response ;
 				}
 			}
 			AsyncRequest state ; // request RAIIより先に生成し最後に解放
-			HttpHandle	 request( WinHttpOpenRequest( connection_.get(), L"POST", L"/v1/audio/transcriptions", nullptr,
-													WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+			HttpHandle	 request( WinHttpOpenRequest( connection_.get(), L"POST",
+													gemini_ ? L"/v1beta/interactions" : L"/v1/audio/transcriptions",
+													nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
 													WINHTTP_FLAG_SECURE)) ; // 正規TLS
 			// requestを作れない時はSendRequestを呼びません
 			if( !request) {
@@ -314,9 +332,11 @@ class ApiAudioHttp final : public IApiAudioHttpTransport {
 					SecureZeroMemory( text.data(), text.size() * sizeof(wchar_t)) ;
 				}
 			} headers ; // request guardより先に秘密を消します
-			headers.text = L"Content-Type: multipart/form-data; boundary=" + toWide( boundary) +
-						   L"\r\nAccept: application/json\r\nAccept-Encoding: "
-						   L"identity\r\nAuthorization: Bearer " ;
+			headers.text =
+				gemini_
+					? L"Content-Type: application/json\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nx-goog-api-key: "
+					: L"Content-Type: multipart/form-data; boundary=" + toWide( boundary) +
+						  L"\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nAuthorization: Bearer " ;
 			headers.text.append( key.borrow().begin(), key.borrow().end()) ;
 			const bool headersSet =
 				WinHttpAddRequestHeaders( request.get(), headers.text.c_str(), static_cast<DWORD>( headers.text.size()),
@@ -367,7 +387,8 @@ class ApiAudioHttp final : public IApiAudioHttpTransport {
 									break ;
 								}
 								// 過大JSONをallocation前に拒否します
-								if( count > K_API_AUDIO_RESPONSE_LIMIT - response.body.size()) {
+								if( count > (gemini_ ? K_GEMINI_AUDIO_RESPONSE_LIMIT : K_API_AUDIO_RESPONSE_LIMIT) -
+											   response.body.size()) {
 									response.error = ERROR_FILE_TOO_LARGE ;
 									break ;
 								}
@@ -403,17 +424,20 @@ class ApiAudioHttp final : public IApiAudioHttpTransport {
 	HttpHandle session_ ;
 	/// sessionより先に解放
 	HttpHandle connection_ ;
+	/// job中に変更しない固定Google送信先
+	const bool gemini_ ;
 } ;
 } // namespace
 //------------------------------------------------------------------------------
 /**
  * @brief 固定WinHTTP音声transportを作ります
+ * @param[in] gemini trueはGoogle、falseはOpenAIを選びます
  * @return worker専用owner
  * @see koefude::makeApiAudioHttp
  */
 //------------------------------------------------------------------------------
-std::unique_ptr<IApiAudioHttpTransport> makeApiAudioHttp()
+std::unique_ptr<IApiAudioHttpTransport> makeApiAudioHttp( bool gemini)
 {
-	return std::make_unique<ApiAudioHttp>() ;
+	return std::make_unique<ApiAudioHttp>( gemini) ;
 }
 } // namespace koefude

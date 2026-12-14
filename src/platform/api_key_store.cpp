@@ -5,7 +5,7 @@
  *
  * @file api_key_store.cpp
  * @brief 固定targetの現在ユーザー資格情報とsession秘密を管理します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/11/08
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -20,6 +20,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGoogle専用の資格情報targetを追加
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -35,10 +36,20 @@
 
 namespace koefude {
 namespace {
-constexpr wchar_t K_TARGET[] = L"koefude/openai/api-key/v1" ; // 列挙や他app認証を使わない固定target
+constexpr wchar_t K_OPENAI_TARGET[] = L"koefude/openai/api-key/v1" ;
+constexpr wchar_t K_GEMINI_TARGET[] = L"koefude/google/gemini-api-key/v1" ; // 列挙や他app認証を使わない固定target
 /** @brief 同じjob workerだけで使用する資格情報保管です */
 class ApiKeyStore final : public IApiKeyStore {
 	public:
+	//------------------------------------------------------------------------------
+	/**
+	 * @brief Windows資格情報の固定登録先を選びます
+	 * @param[in] gemini Googleのキーならtrue、OpenAIのキーならfalse
+	 */
+	//------------------------------------------------------------------------------
+	explicit ApiKeyStore( bool gemini) : target_( gemini ? K_GEMINI_TARGET : K_OPENAI_TARGET)
+	{
+	}
 	//------------------------------------------------------------------------------
 	/**
 	 * @brief workerのsessionキーを設定/解除し、明示した保存方式を固定資格情報targetへ反映します
@@ -66,7 +77,7 @@ class ApiKeyStore final : public IApiKeyStore {
 		if( key && persist) {
 			CREDENTIALW credential{} ; // Windowsが同期借用する固定資格情報
 			credential.Type = CRED_TYPE_GENERIC ;
-			credential.TargetName = const_cast<wchar_t *>( K_TARGET) ;
+			credential.TargetName = const_cast<wchar_t *>( target_) ;
 			credential.CredentialBlobSize = static_cast<DWORD>( key->borrow().size()) ;
 			credential.CredentialBlob = reinterpret_cast<LPBYTE>( const_cast<char *>( key->borrow().data())) ;
 			credential.Persist = CRED_PERSIST_LOCAL_MACHINE ;
@@ -76,7 +87,7 @@ class ApiKeyStore final : public IApiKeyStore {
 			}
 		} else {
 			// sessionのみへ変更/明示削除はこのtargetだけを削除します
-			if( !CredDeleteW( K_TARGET, CRED_TYPE_GENERIC, 0) && GetLastError() != ERROR_NOT_FOUND) {
+			if( !CredDeleteW( target_, CRED_TYPE_GENERIC, 0) && GetLastError() != ERROR_NOT_FOUND) {
 				throw OperationError( ErrorKind::SAVE_FAILED, GetLastError()) ;
 			}
 		}
@@ -117,7 +128,7 @@ class ApiKeyStore final : public IApiKeyStore {
 		}
 		PCREDENTIALW credential = nullptr ; // Windows所有値はCredFreeまでだけ有効
 		// 既知target一つだけを読み、キー未設定を正常に区別します
-		if( !CredReadW( K_TARGET, CRED_TYPE_GENERIC, 0, &credential)) {
+		if( !CredReadW( target_, CRED_TYPE_GENERIC, 0, &credential)) {
 			// 読取異常を未設定へ黙って縮小しません
 			if( GetLastError() != ERROR_NOT_FOUND) {
 				throw OperationError( ErrorKind::SAVE_FAILED, GetLastError()) ;
@@ -154,17 +165,20 @@ class ApiKeyStore final : public IApiKeyStore {
 	bool								persisted_ = false ;
 	/// 初回の固定target読取済み
 	bool								checked_ = false ;
+	/// 資格情報のprovider別固定先
+	const wchar_t *const				target_ ;
 } ;
 } // namespace
 //------------------------------------------------------------------------------
 /**
  * @brief 固定Windows保管を作ります
+ * @param[in] gemini Googleの資格情報を扱う場合はtrue
  * @return worker専用owner
  * @see koefude::makeApiKeyStore
  */
 //------------------------------------------------------------------------------
-std::unique_ptr<IApiKeyStore> makeApiKeyStore()
+std::unique_ptr<IApiKeyStore> makeApiKeyStore( bool gemini)
 {
-	return std::make_unique<ApiKeyStore>() ;
+	return std::make_unique<ApiKeyStore>( gemini) ;
 }
 } // namespace koefude

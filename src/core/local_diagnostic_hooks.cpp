@@ -5,7 +5,7 @@
  *
  * @file local_diagnostic_hooks.cpp
  * @brief 設定、モデル、音声/API処理の固定metadata投影を実装します
- * @version 1.0.0
+ * @version 1.3.0
  * @date 2026/11/11
  * @author Shunji Ogawa
  * @par 更新履歴
@@ -19,6 +19,7 @@
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1431の各関数へ役割・全引数・戻り値を直接記載
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1433の更新履歴を新規作成からの昇順・末尾追記へ統一
  * 1.0.0 Shunji Ogawa 2026/11/12 ADR1437のコメント行末・終端の句点を省略
+ * 1.3.0 Shunji Ogawa 2026/12/14 ADR1469のGemini音声APIの出所を記録
  * </pre>
  */
 //------------------------------------------------------------------------------
@@ -85,7 +86,9 @@ LocalDiagnosticRecord localConfiguration( const EngineOptions &options) noexcept
 		record.asset = definition->modelId ;
 	}
 	// APIの要求IDをlocal weight用途へ偽装しない
-	if( options.asrModel == AsrModel::OPEN_AI_AUDIO) {
+	if( options.asrModel == AsrModel::GEMINI_AUDIO) {
+		record.apiModel.model = ApiProvenanceModel::GEMINI_TRANSCRIBE_1 ;
+	} else if( options.asrModel == AsrModel::OPEN_AI_AUDIO) {
 		record.apiModel.model = ApiProvenanceModel::GPT_TRANSCRIBE ;
 	}
 	return record ;
@@ -112,13 +115,10 @@ LocalDiagnosticRecord localJobStarted( const std::uint64_t id, const JobRequest 
 		record.event = LocalDiagnosticEvent::JOB_STARTED ;
 		record.operation = id ;
 		record.history = asr->historyId ;
-		record.purpose = asr->audioResume || asr->options.asrModel == AsrModel::OPEN_AI_AUDIO
+		record.purpose = asr->audioResume || asr->options.asrModel == AsrModel::OPEN_AI_AUDIO ||
+								 asr->options.asrModel == AsrModel::GEMINI_AUDIO
 							 ? LocalDiagnosticPurpose::AUDIO_API
 							 : LocalDiagnosticPurpose::LOCAL_ASR ;
-		// API要求IDはregistryから固定済みの用途であり、実modelとは呼ばない
-		if( record.purpose == LocalDiagnosticPurpose::AUDIO_API) {
-			record.apiModel.model = ApiProvenanceModel::GPT_TRANSCRIBE ;
-		}
 	} else if( const auto *api = std::get_if<ApiTextCorrectionJobRequest>( &request.payload)) {
 		record.purpose = LocalDiagnosticPurpose::TEXT_API ;
 		record.history = api->key.historyId ;
@@ -170,7 +170,7 @@ LocalDiagnosticRecord localJobTerminal( const JobEvent &event) noexcept
 		record.processingMs = milliseconds( result.totalSeconds) ;
 		record.count = result.lines.size() ;
 		// 音声APIはCPU ASRを実行したとは記録しない
-		if( result.asrModel != AsrModel::OPEN_AI_AUDIO) {
+		if( result.asrModel != AsrModel::OPEN_AI_AUDIO && result.asrModel != AsrModel::GEMINI_AUDIO) {
 			record.actualBackend = !result.usedGpu						   ? Backend::CPU
 								   : result.asrModel == AsrModel::PARAKEET ? Backend::CUDA
 																		   : Backend::VULKAN ;
